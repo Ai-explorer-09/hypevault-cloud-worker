@@ -457,6 +457,9 @@ def build_beat(plan, i):
     S = anim.Scene("beat_%02d" % i, duration=(f1 - f0) / FPS, set_name=b.get("set", "baseplate"))
     if b.get("look"):
         S.look = b["look"]
+    wth = str(b.get("weather") or "").lower()
+    if wth in ("rain", "snow"):
+        S.effect(0.0, wth, dur=(f1 - f0) / FPS)
     cast = plan.p["cast"]
     who = set(b.get("place", {})) | {d["who"] for d in b.get("do", []) if "who" in d}
     actors = {}
@@ -796,6 +799,26 @@ def build_beat(plan, i):
             SI.hold(a, 0.0, dur, kind="alive")
         else:
             U.alive_layer(a, 0.0, dur, deg=2.6)        # busy characters stay visibly alive between gestures
+        # Lip-sync mouth pulses during spoken character dialogue (uses faces/talk.png)
+        spk_name = str(b.get("speaker") or "").lower()
+        txt_l = str(b.get("text") or "").lower()
+        is_char_talk = (spk_name == name) or (
+            name == sorted(actors.keys())[0] and spk_name in ("", "narrator")
+            and ("my name is" in txt_l or " i " in f" {txt_l} " or '"' in txt_l)
+        )
+        if is_char_talk and dur > 0.6:
+            t_lk = 0.08
+            talk_open = True
+            while t_lk < min(dur - 0.25, dur * 0.88):
+                near_fk = any(abs(t_lk - fk[0]) < 0.08 for fk in a.face_keys)
+                base_f = "grin"
+                for ft, fn in sorted(a.face_keys, key=lambda x: x[0]):
+                    if ft <= t_lk:
+                        base_f = fn
+                if not near_fk and base_f not in ("sleep", "pain", "cry", "sob", "scream"):
+                    a.face(t_lk, "talk" if talk_open else base_f)
+                talk_open = not talk_open
+                t_lk += 0.16
         # Subtle eye-line glance toward companion when 2+ characters stand on stage (keeps faces camera-ward)
         has_look = any(d.get("who") == name and d.get("do") in ("look", "point", "turn", "give", "hug", "high_five") for d in b.get("do", []))
         if not has_look and len(actors) >= 2 and dur > 1.0:

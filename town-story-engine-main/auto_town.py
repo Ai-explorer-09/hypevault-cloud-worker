@@ -1120,11 +1120,27 @@ def _auto_heal_plan(plan: dict) -> None:
 
     hand_props = {k for k, v in propinfo.PROPS.items() if v.get("hand")}
     beats = plan.get("beats") or []
+    prev_set_pos: str | None = None
+    prev_end_coords: dict[str, list[float]] = {}
     for idx, b in enumerate(beats):
         place = b.get("place") or {"hero": [0.0, 0.5, 0.0]}
-        # Enforce clean horizontal spread (actors side-by-side along X, facing camera) so no BLOCK/collisions occur
+        cur_set_now = str(b.get("set", "")).lower()
         actors = list(place.keys())
-        if len(actors) == 1:
+        # Maintain positional continuity when consecutive beats stay in the same location
+        if cur_set_now == prev_set_pos and prev_end_coords:
+            kept: dict[str, list[float]] = {}
+            used_pts: list[tuple[float, float]] = []
+            for ai, ak in enumerate(actors):
+                if ak in prev_end_coords:
+                    px, py = prev_end_coords[ak][0], min(2.2, max(-2.5, prev_end_coords[ak][1]))
+                else:
+                    px, py = -4.2 + ai * (8.4 / max(1, len(actors) - 1)), 0.5 if ai % 2 == 0 else 1.8
+                while any(abs(px - ux) < 2.8 and abs(py - uy) < 2.0 for ux, uy in used_pts):
+                    px += 3.0 if px <= 3.5 else -3.2
+                used_pts.append((px, py))
+                kept[ak] = [round(max(-9.0, min(9.0, px)), 2), round(py, 2), 0.0]
+            place = b["place"] = kept
+        elif len(actors) == 1:
             place[actors[0]] = [0.0, 0.5, 0.0]
         else:
             xs = [-4.2 + i * (8.4 / max(1, len(actors) - 1)) for i in range(len(actors))]
@@ -1290,6 +1306,15 @@ def _auto_heal_plan(plan: dict) -> None:
         # Guard against two mutually-exclusive set: requirements in one beat overwriting each other
         for word_rem, _need_rem in picture_check.check_beat(b)[0]:
             b.setdefault("not_shown", {})[word_rem] = "staged alternate location"
+        # Record ending actor coordinates for geographical/positional continuity into the next beat
+        end_coords = {ak: list(v) for ak, v in place.items()}
+        for d_item in do_list:
+            if isinstance(d_item, dict) and str(d_item.get("do", "")).lower() in ("walk", "run", "scurry", "carry", "ride"):
+                wk = str(d_item.get("who", "")).lower()
+                if wk in end_coords and isinstance(d_item.get("to"), (list, tuple)) and len(d_item["to"]) >= 2:
+                    end_coords[wk] = [float(d_item["to"][0]), float(d_item["to"][1]), end_coords[wk][2]]
+        prev_set_pos = cur_set_now
+        prev_end_coords = end_coords
 
 
 def _heal_cuts_and_cameras(clip_dir: Path) -> None:
@@ -1330,7 +1355,7 @@ def _heal_cuts_and_cameras(clip_dir: Path) -> None:
             sh["world_az"] = False if not str(sh.get("on", "")).startswith("prop:") else sh.get("world_az", True)
             norm_shots.append(sh)
         norm_shots.sort(key=lambda x: float(x["at"]))
-        # Inject intermediate cuts wherever gap > 2.35s
+        # Inject intermediate reaction/action cut only when a single shot runs past ~3.5s (2-4s pacing)
         filled = []
         for idx_s, sh in enumerate(norm_shots):
             filled.append(sh)
@@ -1338,8 +1363,8 @@ def _heal_cuts_and_cameras(clip_dir: Path) -> None:
             c1 = float(norm_shots[idx_s + 1]["at"]) if idx_s + 1 < len(norm_shots) else dur
             cur = c0
             k_cut = 1
-            while (c1 - cur) > 2.35:
-                nxt = round(cur + 1.85, 2)
+            while (c1 - cur) > 3.55:
+                nxt = round(cur + 2.45, 2)
                 if nxt >= c1 - 0.25:
                     break
                 subj = actors[k_cut % len(actors)] if actors else "hero"
@@ -1426,7 +1451,7 @@ def _stage_clip(clip_name: str, story: dict) -> Path:
 
     en_beats = []
     for b in story["beats"]:
-        b_copy = {k: v for k, v in b.items() if k not in ("hi", "speaker", "emotion", "music_drop")}
+        b_copy = {k: v for k, v in b.items() if k not in ("hi", "music_drop")}
         en_beats.append(b_copy)
 
     plan = {

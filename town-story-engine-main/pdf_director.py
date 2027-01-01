@@ -123,11 +123,15 @@ def load_pdf_script(script_id: int) -> dict[str, Any]:
 _OUTDOOR_SETS = {
     "sunny_town", "school_front", "driveway", "playground", "golden_farm", "ocean_island", "vault_plaza",
 }
-_NIGHT_RE = re.compile(r"\b(night|midnight|moon|moonlight|stars|dark|ghost|lantern|shadow|evening)\b", re.I)
-_DUSK_RE = re.compile(r"\b(sunset|sundown|dusk|orange sky|twilight)\b", re.I)
+_NIGHT_RE = re.compile(r"\b(night|midnight|moon|moonlight|stars|dark|ghost|lantern|shadow)\b", re.I)
+_DUSK_RE = re.compile(r"\b(sunset|sundown|dusk|evening|golden hour|orange sky|twilight)\b", re.I)
+_FOG_RE = re.compile(r"\b(fog|foggy|mist|misty|haze)\b", re.I)
+_RAIN_RE = re.compile(r"\b(rain|raining|monsoon|downpour|storm|puddle|wet)\b", re.I)
+_SNOW_RE = re.compile(r"\b(snow|snowing|winter|blizzard|ice|frozen|freezing)\b", re.I)
+_IMPACT_RE = re.compile(r"\b(crash|crashed|boom|explod|earthquake|rumble|slammed|fell|smashed|shook|shake)\b", re.I)
 
 
-def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, aerial_count: list[int]) -> dict[str, Any]:
+def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, aerial_count: list[int], prev_look: str | None = None) -> dict[str, Any]:
     words = str(b.get("text", "")).strip().split()
     if len(words) > 14:
         words = words[:14]
@@ -140,12 +144,11 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
 
     look = str(b.get("look") or "").strip().lower() or None
     if look == "aerial":
-        # Strictly prevent back-to-back aerials or too many repetitive aerial town overviews
         if aerial_count[0] >= 3 or (idx > 0 and idx % 2 == 1 and aerial_count[0] > 0) or (prev_set == s_name):
             look = None
         else:
             aerial_count[0] += 1
-    elif look in ("dusk", "night"):
+    elif look in ("dusk", "night", "fog"):
         if s_name not in _OUTDOOR_SETS:
             look = "hall_night" if (look == "night" and s_name in ("school_hall", "cafeteria")) else None
     elif look == "hall_night":
@@ -158,12 +161,24 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
         look = None
 
     if look is None and s_name in _OUTDOOR_SETS:
-        if _DUSK_RE.search(text):
+        if _FOG_RE.search(text):
+            look = "fog"
+        elif _DUSK_RE.search(text):
             look = "dusk"
         elif _NIGHT_RE.search(text):
             look = "night"
-    elif look is None and s_name in ("school_hall", "cafeteria") and _NIGHT_RE.search(text):
-        look = "hall_night"
+        elif prev_set == s_name and prev_look in ("dusk", "night", "fog"):
+            # Maintain consistent lighting across connected scenes in the same location
+            look = prev_look
+    elif look is None and s_name in ("school_hall", "cafeteria"):
+        if _NIGHT_RE.search(text) or (prev_set == s_name and prev_look == "hall_night"):
+            look = "hall_night"
+
+    weather = str(b.get("weather") or "").strip().lower() or None
+    if weather not in ("rain", "snow"):
+        weather = "snow" if (s_name in _OUTDOOR_SETS and _SNOW_RE.search(text)) else ("rain" if (s_name in _OUTDOOR_SETS and _RAIN_RE.search(text)) else None)
+    if s_name not in _OUTDOOR_SETS:
+        weather = None
 
     raw_place = b.get("place") or {"hero": [-2.5, 0.5, -15], "other": [3.5, 0.5, 15]}
     place: dict[str, list[float]] = {}
@@ -279,8 +294,10 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
     if idx <= 5 and len(raw_shots) < 2:
         raw_shots.append({"on": actor_names[-1], "size": "close", "height": "chest", "az": 28, "move": "push", "at": "w4"})
     emo_raw = str(b.get("emotion", "")).lower()
+    has_phys_impact = bool(_IMPACT_RE.search(text)) or any(d.get("do") in ("fall", "drop", "slap", "kick") for d in do_list)
     is_climax = bool(b.get("music_drop")) or emo_raw in ("panic", "shock", "hook") or idx == int(total * 0.78)
-    for si, sh in enumerate(raw_shots[:4]):
+    is_move_beat = any(d.get("do") in ("walk", "run", "scurry", "ride", "carry") for d in do_list)
+    for si, sh in enumerate(raw_shots[:3]):
         if not isinstance(sh, dict):
             continue
         on = sh.get("on", actor_names[0])
@@ -292,26 +309,32 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
         ht = sh.get("height", heights[si % 3])
         if ht not in heights:
             ht = "chest"
-        az = float(sh.get("az", (-22 if si % 2 == 0 else 22)))
+        az = float(sh.get("az", (-20 if si % 2 == 0 else 20)))
         az = max(-32.0, min(32.0, az))
         if (sz, ht, round(az / 15)) == prev_sig:
-            sz = "close" if sz != "close" else "wide"
-            az = -az if az != 0 else 22.0
+            sz = "close" if sz != "close" else "medium"
+            az = -az if az != 0 else 20.0
         prev_sig = (sz, ht, round(az / 15))
+        default_mv = "push" if (is_climax or si == 0) else "hold"
+        mv = sh.get("move", default_mv)
+        if mv == "whip" and not (has_phys_impact or is_move_beat):
+            mv = "push"
         entry_sh: dict[str, Any] = {
             "on": on,
             "size": sz,
             "height": ht,
             "az": az,
             "world_az": False,
-            "move": sh.get("move", "whip" if (idx % 4 == 2 and si == 0) else ("push" if si % 2 == 0 else "orbit")),
+            "move": mv,
             "at": 0 if si == 0 else sh.get("at", f"w{min(6, si * 3)}"),
         }
         if idx == 0 and si == 0:
-            entry_sh["amount"] = max(0.36, float(sh.get("amount", 0.36)))
+            entry_sh["amount"] = max(0.32, float(sh.get("amount", 0.34)))
         elif sh.get("amount") is not None:
             entry_sh["amount"] = float(sh["amount"])
-        if sh.get("follow"):
+        elif mv == "push":
+            entry_sh["amount"] = 0.16
+        if sh.get("follow") or (is_move_beat and si == 0):
             entry_sh["follow"] = True
         if sh.get("kick"):
             entry_sh["kick"] = sh["kick"]
@@ -320,16 +343,18 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
         elif is_climax and si == 0 and "kick" not in entry_sh:
             entry_sh["punch"] = "w2"
         if sh.get("dutch") is not None:
-            entry_sh["dutch"] = max(-8.0, min(8.0, float(sh["dutch"])))
-        elif emo_raw in ("panic", "shock") and si == 0 and idx % 2 == 1:
-            entry_sh["dutch"] = 5.0 if (idx % 4 == 1) else -5.0
-        if sh.get("shake") is not None:
-            entry_sh["shake"] = max(0.15, min(0.7, float(sh["shake"])))
-            entry_sh["shake_amp"] = float(sh.get("shake_amp", 0.009))
-        elif idx == 0 and si == 0:
-            entry_sh["shake"] = 0.32
+            entry_sh["dutch"] = max(-7.0, min(7.0, float(sh["dutch"])))
+        if sh.get("shake") is not None and (has_phys_impact or idx == 0):
+            entry_sh["shake"] = max(0.15, min(0.55, float(sh["shake"])))
+            entry_sh["shake_amp"] = float(sh.get("shake_amp", 0.008))
+        elif has_phys_impact and si == 0:
+            entry_sh["shake"] = 0.30
             entry_sh["shake_amp"] = 0.008
-        if sz == "close" and "shake" not in entry_sh and "dutch" not in entry_sh:
+        if sz in ("close", "xclose") and len(actor_names) >= 2 and si == 1 and emo_raw in ("shock", "excited", "sad", "normal"):
+            # Reaction close-up often frames the listener responding to key dialogue
+            if on == actor_names[0] and not sh.get("on"):
+                entry_sh["on"] = actor_names[1]
+        if sz == "close" and "shake" not in entry_sh and "dutch" not in entry_sh and is_climax:
             entry_sh["handheld"] = True
         if sh.get("type") in ("whip", "ots"):
             entry_sh["type"] = sh["type"]
@@ -339,17 +364,17 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
                 entry_sh.pop("type", None)
         shots.append(entry_sh)
 
-    # Ensure at least 2 close/front shots per beat so no single shot exceeds 3.0s
-    if len(shots) == 1:
+    # Ensure dialogue/action beats have a clean listener reaction cut (~1.8s) only when helpful
+    if len(shots) == 1 and len(words) >= 8:
         shots.append({
             "on": actor_names[-1],
             "size": "close" if shots[0].get("size") != "close" else "medium",
             "height": "chest",
             "az": -18.0 if shots[0].get("az", 0) >= 0 else 18.0,
             "world_az": False,
-            "move": "pull",
-            "handheld": True,
-            "at": 1.6,
+            "move": "push",
+            "amount": 0.14,
+            "at": "w6" if len(words) >= 7 else 1.8,
         })
 
     props = []
@@ -392,6 +417,8 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
     }
     if look:
         out["look"] = look
+    if weather:
+        out["weather"] = weather
     if props:
         out["props"] = props
     if b.get("music_drop"):
@@ -489,11 +516,11 @@ STRICT RULES:
 1. DO NOT invent a different story or change the plot/names/ending! Keep the EXACT rule, hero name/age, jokes, planted clue, climax twist (~75-80%), and 'Follow for more' ending from the PDF script.
 2. CHARACTER VARIETY (CRITICAL): You MUST use '{assigned_hero}' as the lead character avatar in 'cast' (DO NOT reuse 'jax' on every video!) and pick fresh distinct supporting avatars from {sup_choices} + role specialists ('mayor', 'doctor_suit', 'principal', 'lunchlady', 'pizza_guy', 'dad_rain', 'grandma', 'teacher') from {VALID_AVATARS}.
 3. Each beat's 'hi' MUST be natural, fluent conversational spoken Hindi (never broken mixed words like 'रोblox' — use 'रोब्लॉक्स' or 'Roblox').
-4. FIRST 10-20 SECONDS (beats 0-4) MUST hook instantly: 0-2s starts on the rule + shocking visual action at 'at':'w0', rapid cuts (2-3 camera angles per beat), mix 'whip', 'push', 'pull', 'orbit' and close-ups/high/ground angles!
-5. Vary facial expressions across EVERY scene using at least 6 distinct faces from ('shock', 'scream', 'angry', 'sus', 'smug', 'grin', 'worried', 'dizzy', 'joy', 'sad').
-6. ZERO repetitive backgrounds or repeated aerial shots: rotate sets thoughtfully from {VALID_SETS}. Max 2 spaced beats with "look": "aerial", never back-to-back. Use "look": "dusk" / "night" / "hall_night" on suspense/night beats for atmospheric variety.
+4. FIRST 10-20 SECONDS (beats 0-4): 0-2s starts on the rule + clear early action at 'at':'w0'. Match camera shots purposefully to each narration line (wide to establish location, medium for action, close for emotions/listener reactions, ground for low-angle power, type='ots' for two-person dialogue, follow=true for moving characters, slow push for suspense). Avoid random camera shake on calm scenes.
+5. Vary facial expressions thoughtfully across scenes from ('shock', 'scream', 'angry', 'sus', 'smug', 'grin', 'worried', 'dizzy', 'joy', 'sad', 'talk') + natural hand gestures and listener reactions.
+6. REUSABLE TOWN CONTINUITY & LIGHTING: Keep connected beats in the SAME cohesive location from {VALID_SETS} (4-6 town locations per story, rather than switching sets every single line!). Use balanced lighting: "dusk" for golden-hour outdoor, "day" for clean daylight, soft indoor lights ("hall"/"room"/"interior"), cool blue "night"/"hall_night" only for night scenes, "fog" for misty scenes, and optional "weather": "rain"|"snow" where the story fits. Max 2 spaced "look":"aerial" establishing shots.
 7. PHYSICAL ACTION SYNCHRONISATION: If a sentence uses a verb (run, jump, fall, hold, give, hug, sit, kick, pull, push, high_five, wave, hop, eat, ride), put matching 'do' action from {VALID_DO} with signature props from {VALID_PROPS} / {HAND_PROPS} where appropriate.
-8. Set "music_drop": true ONLY on the 1 beat right before the ~78% twist beat. Also include optional "highlight_red" (4-8 danger/shock words from your script) and "highlight_yellow" (5-10 twist/rule/name words from your script).
+8. Set "music_drop": true ONLY on the 1 beat right before the ~78% twist beat. Include "highlight_yellow" (8-14 key story rule/twist/danger words to emphasize in clean yellow captions).
 9. Clean click-worthy titles ONLY (no "(Script Progress ...)" text, no mixed "रोblox" typos!).
 
 PDF SCRIPT #{entry['id']}: "{entry['title']}"
@@ -585,8 +612,9 @@ PREVIOUS JSON TO ADJUST:
     aerial_cnt = [0]
     cleaned = []
     prev_s = None
+    prev_l = None
     for i, b in enumerate(raw_beats):
-        cb = _clean_beat(b, i, prev_s, len(raw_beats), aerial_cnt)
+        cb = _clean_beat(b, i, prev_s, len(raw_beats), aerial_cnt, prev_l)
         # Remap beat character keys cleanly against normalized cast
         first_c = next(iter(cast.keys()))
         remapped_place = {}
@@ -611,6 +639,7 @@ PREVIOUS JSON TO ADJUST:
             if isinstance(sh.get("on"), str) and not sh["on"].startswith("prop:") and sh["on"] not in remapped_place:
                 sh["on"] = first_c
         prev_s = cb["set"]
+        prev_l = cb.get("look")
         cleaned.append(cb)
 
     slug = re.sub(r"[^a-z0-9_]", "_", raw.get("slug") or f"pdf_{entry['id']:02d}_{entry['title'].lower()}").strip("_")[:36]

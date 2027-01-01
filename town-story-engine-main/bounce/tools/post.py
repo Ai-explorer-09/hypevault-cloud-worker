@@ -385,14 +385,12 @@ def _ass_esc(txt):
 
 def write_ass(caps, ass_path, is_hi=False):
     """Write mobile-safe 1080x1920 one-word-at-a-time ASS subtitles:
-    ENGLISH ONLY in both videos, extra-bold rounded font (Arial Rounded MT Bold),
-    ~6% height (Fontsize 138 -> ~115px), centered at ~68% from top (x=540, y=1306),
-    white base + yellow/red key words, thick black outline, drop shadow, crisp pop animation."""
-    font_name = "Arial Rounded MT Bold"
-    ar_font = os.path.join(ROOT, "assets", "fonts", "ARLRDBD.TTF")
-    if not os.path.exists(ar_font):
-        font_name = "Montserrat ExtraBold" if os.path.exists(os.path.join(ROOT, "assets", "fonts", "Montserrat-800.ttf")) else "Arial"
-    fsize = 138
+    clean bold sans-serif, compact non-intrusive height (~5.8%), centered safely below faces (x=540, y=1340),
+    white primary text with selective yellow/red emphasis, crisp black outline, soft shadow & smooth pop-in."""
+    font_name = "Montserrat ExtraBold" if os.path.exists(os.path.join(ROOT, "assets", "fonts", "Montserrat-800.ttf")) else "Arial Rounded MT Bold"
+    if font_name == "Arial Rounded MT Bold" and not os.path.exists(os.path.join(ROOT, "assets", "fonts", "ARLRDBD.TTF")):
+        font_name = "Arial"
+    fsize = 114
     header = "\n".join([
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -405,7 +403,7 @@ def write_ass(caps, ass_path, is_hi=False):
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Word,{font_name},{fsize},&H00FFFFFF,&H00FFFFFF,&H00000000,&HB8000000,-1,0,0,0,100,100,0,0,1,11.0,4.8,5,40,40,40,1",
+        f"Style: Word,{font_name},{fsize},&H00FFFFFF,&H00FFFFFF,&H00000000,&HA8000000,-1,0,0,0,100,100,0,0,1,8.5,3.8,5,54,54,48,1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -417,13 +415,13 @@ def write_ass(caps, ass_path, is_hi=False):
         esc = _ass_esc(text)
         if style == "word_red" or meta.get("color") == "red":
             col = "&H004444FF&"      # BGR vivid red
-            pop = "{\\an5\\pos(540,1306)\\c%s\\fscx86\\fscy86\\t(0,65,\\fscx118\\fscy118)\\t(65,135,\\fscx106\\fscy106)}" % col
+            pop = "{\\an5\\pos(540,1340)\\c%s\\fscx86\\fscy86\\t(0,65,\\fscx112\\fscy112)\\t(65,140,\\fscx103\\fscy103)}" % col
         elif style == "word_yellow" or meta.get("color") == "yellow":
             col = "&H0015CCFA&"      # BGR bright yellow-gold
-            pop = "{\\an5\\pos(540,1306)\\c%s\\fscx86\\fscy86\\t(0,65,\\fscx116\\fscy116)\\t(65,135,\\fscx105\\fscy105)}" % col
+            pop = "{\\an5\\pos(540,1340)\\c%s\\fscx86\\fscy86\\t(0,65,\\fscx112\\fscy112)\\t(65,140,\\fscx102\\fscy102)}" % col
         else:
             col = "&H00FFFFFF&"      # pure white
-            pop = "{\\an5\\pos(540,1306)\\c%s\\fscx84\\fscy84\\t(0,65,\\fscx112\\fscy112)\\t(65,135,\\fscx100\\fscy100)}" % col
+            pop = "{\\an5\\pos(540,1340)\\c%s\\fscx86\\fscy86\\t(0,65,\\fscx108\\fscy108)\\t(65,140,\\fscx100\\fscy100)}" % col
         lines.append("Dialogue: 0,%s,%s,Word,,0,0,0,,%s%s" % (_ass_time(t0), _ass_time(t1), pop, esc))
     with open(ass_path, "w", encoding="utf-8-sig") as fh:
         fh.write("\n".join(lines) + "\n")
@@ -438,5 +436,5 @@ def encode(fdir, mp4, fps, ass_path=None):
         ass_name = os.path.basename(ass_path)
         fonts_rel = os.path.relpath(os.path.join(ROOT, "assets", "fonts"), run_cwd).replace("\\", "/")
         cmd += ["-vf", f"ass={ass_name}:fontsdir={fonts_rel}"]
-    cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "22", "-maxrate", "3800k", "-bufsize", "7600k", "-preset", "veryfast", os.path.abspath(mp4)]
+    cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-maxrate", "6500k", "-bufsize", "13000k", "-preset", "veryfast", os.path.abspath(mp4)]
     subprocess.run(cmd, cwd=run_cwd, check=True)

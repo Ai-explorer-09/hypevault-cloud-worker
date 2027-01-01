@@ -217,12 +217,15 @@ for t0, t1, name, db in (json.load(open("amb.json")) if os.path.exists("amb.json
         continue
     off = int((t0 * 7.3 % (len(x) / SR)) * SR)
     seg = np.tile(x, 2 + (i1 - i0) // len(x))[off:off + i1 - i0]
-    seg = seg * 10.0 ** ((vr - db - rms_db(x)) / 20.0)
-    f_len = min(int(0.15 * SR), len(seg) // 2)
+    # Softly warm ambient bed (eliminates high-frequency hiss so wind/birds/traffic stay clean under narration)
+    seg = smooth(seg, 5) * 0.45 + seg * 0.55
+    amb_db = max(31.0, float(db))
+    seg = seg * 10.0 ** ((vr - amb_db - rms_db(x)) / 20.0)
+    f_len = min(int(0.25 * SR), len(seg) // 2)
     seg[:f_len] *= np.linspace(0.0, 1.0, f_len)
     seg[-f_len:] *= np.linspace(1.0, 0.0, f_len)
-    amb[i0:i1, 0] += seg
-    amb[i0:i1, 1] += seg
+    amb[i0:i1, 0] += seg * 0.96
+    amb[i0:i1, 1] += seg * 0.96
 
 # Smooth music bed level, expressive ducking & scene-tension scoring (swells on climax, dips before reveals)
 music_db = float(os.environ.get("MUSIC_DB", 15.0))

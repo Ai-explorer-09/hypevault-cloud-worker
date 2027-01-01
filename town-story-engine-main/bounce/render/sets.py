@@ -89,6 +89,10 @@ LOOKS["dusk"] = dict(          # sunset: orange-pink sky, low warm sun, long sha
     ambient=dict(color="#b48ad8", strength=0.55),
     sky=[(0.0, "#ffcf8a"), (0.05, "#ff9a62"), (0.2, "#e2607a"), (0.55, "#6a4aa8"), (1.0, "#2d2a6e")],
     clouds=[(0.5, "#d9879a"), (0.75, "#ffd2a8")])
+LOOKS["fog"] = dict(LOOKS["day"], sat=0.92, contrast=0.02, bloom=0.32,
+                   haze=dict(color="#dde7ee", start=16.0, scale=42.0, max=0.72),
+                   sun=dict(energy=2.0, elev=42.0, az=-35.0, color="#eef4fa", angle=6.0),
+                   ambient=dict(color="#c7d5e2", strength=0.75))
 LOOKS["aerial"] = dict(LOOKS["day"], haze=None,
                        dof=((18.0, 0.0), (10.0, 0.0), (5.5, 0.0)))     # high aerials: no haze wash, no blur
 SET_LOOK = {"baseplate": "day", "baseplate_night": "night", "driveway": "day", "interior": "interior",
@@ -1454,6 +1458,35 @@ def build_effects(data):
                     sc = rad * (1.0 + 0.45 * j / max(1, frames - 1))
                     ob.scale = (sc, sc, sc)
                     ob.keyframe_insert("scale", frame=f0 + j)
+        elif kind in ("rain", "snow"):
+            # Lightweight vertical falling weather particles around acting zone
+            dur_w = max(0.5, float(e.get("dur", 3.0)))
+            nf = max(6, int(round(dur_w * fps)))
+            is_snow = kind == "snow"
+            n_drops = 38 if is_snow else 55
+            w_mat = emit_mat("weather_" + kind, "#f8fafc" if is_snow else "#bfdbfe",
+                             0.7 if is_snow else 0.55, alpha=0.85 if is_snow else 0.55)
+            for idx_w in range(n_drops):
+                if is_snow:
+                    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=0.11)
+                    ob = bpy.context.object
+                else:
+                    bpy.ops.mesh.primitive_cube_add(size=1.0)
+                    ob = bpy.context.object
+                    ob.scale = (0.04, 0.04, 1.35)
+                ob.data.materials.append(w_mat)
+                ob.visible_shadow = False
+                ox = rng.uniform(-16.0, 16.0)
+                oy = rng.uniform(-10.0, 16.0)
+                phase = rng.uniform(0.0, 1.0)
+                _key_life(ob, f0, f0 + nf)
+                speed_z = 5.5 if is_snow else 24.0
+                for f in range(f0, f0 + nf + 1, 2 if not is_snow else 2):
+                    u = ((f - f0) / fps * speed_z / 18.0 + phase) % 1.0
+                    z = 18.0 * (1.0 - u)
+                    sway = 0.65 * math.sin((f - f0) * 0.14 + idx_w) if is_snow else 0.0
+                    ob.location = (ox + sway, oy, z)
+                    ob.keyframe_insert("location", frame=f)
 
 
 def update_effects(frame, data, fr):

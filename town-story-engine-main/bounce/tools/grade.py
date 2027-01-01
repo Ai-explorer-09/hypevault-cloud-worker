@@ -18,10 +18,10 @@ import cv2
 import numpy as np
 
 PRESETS = {
-    # v2 (user 2026-11-18: "slightly brighter, slightly less contrast and saturation, don't change it a lot")
-    "vivid": dict(clarity=0.36, clarity_sigma=0.022, contrast=0.32, black=0.014, gamma=0.93, vibrance=0.58,
-                  sat=1.06, warm=0.05, shadow_cool=0.04, green_damp=0.28, green_warm=0.10, bloom=0.22,
-                  vignette=0.13, sharpen=0.18),
+    # Balanced aesthetic look: clean natural contrast, soft highlights, no oversaturation or crushed blacks
+    "vivid": dict(clarity=0.26, clarity_sigma=0.022, contrast=0.22, black=0.005, gamma=0.95, vibrance=0.38,
+                  sat=1.01, warm=0.035, shadow_cool=0.03, green_damp=0.24, green_warm=0.08, bloom=0.16,
+                  vignette=0.08, sharpen=0.15),
     "vivid_v1": dict(clarity=0.45, clarity_sigma=0.022, contrast=0.42, black=0.025, gamma=1.0, vibrance=0.75,
                      sat=1.12, warm=0.05, shadow_cool=0.0, green_damp=0.3, green_warm=0.10, bloom=0.22),
 }
@@ -59,9 +59,12 @@ def grade(rgb, p):
     x[..., 2] += sh
     bloom = p.get("bloom", 0.0)
     if bloom > 0:
-        hi = np.clip((x - 0.78) / 0.22, 0.0, 1.0) * x
+        hi = np.clip((x - 0.80) / 0.20, 0.0, 1.0) * x
         glow = cv2.GaussianBlur(hi, (0, 0), max(3.0, 0.024 * x.shape[1]))
         x = x + bloom * glow
+    # Highlight shoulder roll-off above 0.86 so lamps/sky stay silky without hard clipping at 1.0
+    over = np.maximum(0.0, x - 0.86)
+    x = np.where(x > 0.86, 0.86 + 0.125 * (over / (over + 0.125)), x)
     vig = p.get("vignette", 0.0)
     if vig > 0:
         H_i, W_i = x.shape[:2]
