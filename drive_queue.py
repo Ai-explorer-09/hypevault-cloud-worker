@@ -83,6 +83,110 @@ def list_ready_slots(require_approved: bool = False) -> dict[tuple[int, str], di
     return verified
 
 
+def inspect_queue_inventory() -> dict[str, Any]:
+    """Strictly read-only audit of HypeVault_Cloud_Queue files (never modifies or deletes Drive files)."""
+    import time
+    from datetime import datetime, timedelta, timezone
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now_ist = datetime.now(ist).isoformat()
+    for attempt in range(3):
+        try:
+            drive = get_drive_service(allow_interactive=False)
+            q_folder = f"name='{QUEUE_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false"
+            f_res = drive.files().list(q=q_folder, fields="files(id)", pageSize=5).execute().get("files", [])
+            if not f_res:
+                return {
+                    "ok": True,
+                    "checked_at_ist": now_ist,
+                    "approved_count": 0,
+                    "unapproved_count": 0,
+                    "approved": [],
+                    "unapproved_or_incomplete": [],
+                    "last_upload_ist": None,
+                }
+            folder_id = f_res[0]["id"]
+            raw_slots: dict[tuple[int, str], dict[str, Any]] = {}
+            page_token = None
+            while True:
+                res = drive.files().list(
+                    q=f"'{folder_id}' in parents and trashed=false",
+                    fields="nextPageToken, files(id, name, size, modifiedTime)",
+                    pageSize=200,
+                    pageToken=page_token,
+                ).execute()
+                for f in res.get("files", []):
+                    m = _NAME_RE.match(f["name"])
+                    if not m:
+                        continue
+                    slot = raw_slots.setdefault((int(m.group(1)), m.group(2)), {"script_id": int(m.group(1)), "lang": m.group(2)})
+                    if m.group(3) == "mp4":
+                        slot["mp4_id"] = f["id"]
+                        slot["mp4_bytes"] = int(f.get("size") or 0)
+                        slot["modified_utc"] = f.get("modifiedTime")
+                    else:
+                        slot["meta_id"] = f["id"]
+                page_token = res.get("nextPageToken")
+                if not page_token:
+                    break
+
+            approved: list[dict[str, Any]] = []
+            unapproved: list[dict[str, Any]] = []
+            last_upload_dt: datetime | None = None
+            for (sid, lang), info in sorted(raw_slots.items()):
+                sz_mb = round(int(info.get("mp4_bytes", 0)) / 1_000_000, 2)
+                if "mp4_id" not in info or "meta_id" not in info or int(info.get("mp4_bytes", 0)) <= 500_000:
+                    unapproved.append({"script_id": sid, "lang": lang, "issue": "incomplete_or_small", "size_mb": sz_mb})
+                    continue
+                try:
+                    raw = drive.files().get_media(fileId=info["meta_id"]).execute()
+                    meta = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw))
+                except Exception as exc:
+                    unapproved.append({"script_id": sid, "lang": lang, "issue": f"meta_read_error: {exc}", "size_mb": sz_mb})
+                    continue
+                if bool(meta.get("approved_automated")):
+                    mod_raw = info.get("modified_utc")
+                    if mod_raw:
+                        try:
+                            mdt = datetime.fromisoformat(str(mod_raw).replace("Z", "+00:00")).astimezone(ist)
+                            if last_upload_dt is None or mdt > last_upload_dt:
+                                last_upload_dt = mdt
+                        except Exception:
+                            pass
+                    approved.append({
+                        "script_id": sid,
+                        "lang": lang,
+                        "title": str(meta.get("title") or f"Script #{sid}"),
+                        "score": meta.get("overall_score", 0.0),
+                        "size_mb": sz_mb,
+                    })
+                else:
+                    unapproved.append({"script_id": sid, "lang": lang, "issue": "not_qa_approved", "size_mb": sz_mb})
+
+            return {
+                "ok": True,
+                "checked_at_ist": now_ist,
+                "approved_count": len(approved),
+                "unapproved_count": len(unapproved),
+                "approved": approved,
+                "unapproved_or_incomplete": unapproved,
+                "last_upload_ist": last_upload_dt.isoformat() if last_upload_dt else None,
+            }
+        except Exception as exc:
+            msg = str(exc)
+            is_oauth = any(k in msg.lower() for k in ("invalid_grant", "refresherror", "expired", "revoked", "token missing"))
+            if not is_oauth and attempt < 2 and ("429" in msg or "503" in msg or "rate" in msg.lower()):
+                time.sleep(2 ** (attempt + 1))
+                continue
+            return {
+                "ok": False,
+                "checked_at_ist": now_ist,
+                "oauth_error": is_oauth,
+                "error": msg[:260],
+            }
+    return {"ok": False, "checked_at_ist": now_ist, "oauth_error": False, "error": "Drive retry limit reached"}
+
+
 def upload_slot(script_id: int, lang: str, mp4_path: Path, meta_path: Path) -> None:
     """Upload pdf_{id:03d}_{lang}.mp4 + .json cleanly into HypeVault_Cloud_Queue on Google Drive."""
     drive = get_drive_service(allow_interactive=False)

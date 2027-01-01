@@ -162,6 +162,54 @@ def upload_short(
     }
 
 
+def check_video_statuses(video_ids: list[str]) -> dict[str, Any]:
+    """Strictly read-only lookup of live YouTube video upload/processing/publish status."""
+    import time
+
+    clean_ids = [str(v).strip() for v in video_ids if str(v).strip()]
+    if not clean_ids:
+        return {"ok": True, "statuses": {}, "oauth_error": False}
+    for attempt in range(3):
+        try:
+            youtube = get_youtube_service(allow_interactive=False)
+            statuses: dict[str, dict[str, str]] = {}
+            for i in range(0, len(clean_ids), 50):
+                batch = clean_ids[i:i + 50]
+                resp = youtube.videos().list(part="status,processingDetails", id=",".join(batch)).execute()
+                found = {it["id"]: it for it in resp.get("items", [])}
+                for vid in batch:
+                    item = found.get(vid)
+                    if not item:
+                        statuses[vid] = {"state": "missing_on_yt", "privacy": "unknown"}
+                        continue
+                    st = item.get("status", {})
+                    pr = item.get("processingDetails", {})
+                    up_st = str(st.get("uploadStatus", ""))
+                    priv = str(st.get("privacyStatus", ""))
+                    proc_st = str(pr.get("processingStatus", ""))
+                    pub_at = str(st.get("publishAt", ""))
+                    if up_st in ("failed", "rejected", "deleted") or proc_st == "failed":
+                        label = f"failed ({up_st or proc_st})"
+                    elif up_st == "uploaded" or proc_st == "processing":
+                        label = "processing"
+                    elif priv == "private" and pub_at:
+                        label = "scheduled"
+                    elif priv == "public" and up_st == "processed":
+                        label = "published"
+                    else:
+                        label = f"{priv}/{up_st or 'unknown'}"
+                    statuses[vid] = {"state": label, "privacy": priv, "publish_at": pub_at}
+            return {"ok": True, "statuses": statuses, "oauth_error": False}
+        except Exception as exc:
+            msg = str(exc)
+            is_oauth = any(k in msg.lower() for k in ("invalid_grant", "refresherror", "expired", "revoked", "missing or invalid"))
+            if not is_oauth and attempt < 2 and ("429" in msg or "503" in msg or "quota" not in msg.lower()):
+                time.sleep(2 ** (attempt + 1))
+                continue
+            return {"ok": False, "statuses": {}, "oauth_error": is_oauth, "error": msg[:260]}
+    return {"ok": False, "statuses": {}, "oauth_error": False, "error": "YouTube status retry limit reached"}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="YouTube OAuth & Short uploader.")
     parser.add_argument("--auth-only", action="store_true", help="Run interactive OAuth login and verify channel.")
