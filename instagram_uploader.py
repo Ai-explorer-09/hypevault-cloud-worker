@@ -94,22 +94,63 @@ def format_instagram_caption(title: str, description: str) -> str:
     return caption[:2180]
 
 
+def _probe_duration_sec(ff: str, video_path: Path) -> float:
+    """Read video duration in seconds via ffmpeg stderr (works without separate ffprobe)."""
+    proc = subprocess.run([ff, "-i", str(video_path)], capture_output=True, text=True, check=False)
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr or "")
+    if not m:
+        return 115.0
+    h, mn, sec = int(m.group(1)), int(m.group(2)), float(m.group(3))
+    return max(5.0, h * 3600.0 + mn * 60.0 + sec)
+
+
+MAX_IG_SECONDS = 88.5
+
+
+def _atempo_chain(factor: float) -> str:
+    """Build valid FFmpeg atempo filter chain (each stage in [0.5, 2.0])."""
+    parts: list[str] = []
+    rem = max(0.5, factor)
+    while rem > 2.0:
+        parts.append("atempo=2.0")
+        rem /= 2.0
+    parts.append(f"atempo={rem:.5f}")
+    return ",".join(parts)
+
+
 def _shrink_if_needed(video_path: Path) -> tuple[Path, bool]:
-    """Ensure MP4 stays under Telegram's 20 MB Bot API download limit."""
-    if video_path.stat().st_size <= MAX_TG_BYTES:
+    """Ensure MP4 stays under Telegram's 20 MB limit AND <= 88.5s for Zapier/Meta Reels API."""
+    ff = get_ffmpeg_exe()
+    dur_sec = _probe_duration_sec(ff, video_path)
+    too_big = video_path.stat().st_size > MAX_TG_BYTES
+    too_long = dur_sec > MAX_IG_SECONDS
+    if not too_big and not too_long:
         return video_path, False
 
-    ff = get_ffmpeg_exe()
+    out_dur = 88.0 if too_long else dur_sec
+    target_kbps = int((16_800_000 * 8) / max(out_dur, 10.0) / 1000)
+    v_kbps = max(450, min(1800, target_kbps - 110))
     compact = video_path.with_suffix(".ig.mp4")
+
+    vf_parts: list[str] = []
+    if v_kbps < 1200:
+        vf_parts.append("scale=720:1280")
+    if too_long:
+        pts_scale = 88.0 / max(dur_sec, 1.0)
+        vf_parts.append(f"setpts={pts_scale:.6f}*PTS")
+
+    af_args = ["-af", _atempo_chain(dur_sec / 88.0)] if too_long else []
+    vf_args = ["-vf", ",".join(vf_parts)] if vf_parts else []
     cmd = [
         ff, "-y", "-i", str(video_path),
-        "-c:v", "libx264", "-preset", "fast", "-b:v", "1650k", "-maxrate", "1900k", "-bufsize", "3200k",
-        "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart",
+        *vf_args,
+        *af_args,
+        "-c:v", "libx264", "-preset", "fast", "-r", "30",
+        "-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.15)}k", "-bufsize", f"{v_kbps * 2}k",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
         str(compact),
     ]
     subprocess.run(cmd, capture_output=True, check=True)
-    if compact.exists() and compact.stat().st_size <= MAX_TG_BYTES:
-        return compact, True
     return compact, True
 
 
@@ -238,7 +279,8 @@ def _crosspost_via_telegram(video_path: Path, caption: str, wait_sec: int) -> di
 
         public_url = f"https://api.telegram.org/file/bot{token}/{fpath}"
         status_code = _trigger_zapier_webhook(public_url, caption)
-        time.sleep(max(20, wait_sec))
+        # Keep Telegram .mp4 URL live >= 110s so Meta Reels download & media_publish (~100s) complete before deleteMessage
+        time.sleep(max(110, wait_sec))
         return {"ok": 200 <= status_code < 300, "via": "telegram_cdn", "status_code": status_code}
     finally:
         if is_temp and send_path.exists():
@@ -258,23 +300,27 @@ def crosspost_reel(
     video_path: Path,
     title: str,
     description: str,
-    ingest_wait_sec: int = 45,
+    ingest_wait_sec: int = 110,
 ) -> dict[str, Any]:
-    """Post Reel to @hypevaultclips.360 via Zapier Webhook (Drive if enabled, else Telegram CDN)."""
+    """Post Reel to @hypevaultclips.360 via Zapier Webhook (Telegram CDN direct .mp4 first, Drive fallback)."""
     if not video_path.exists():
         return {"ok": False, "error": f"Video not found: {video_path}"}
 
     caption = format_instagram_caption(title, description)
+    try:
+        tg_res = _crosspost_via_telegram(video_path, caption, ingest_wait_sec)
+        if tg_res.get("ok"):
+            return tg_res
+    except Exception:
+        pass
+
     if DRIVE_TOKEN_PATH.exists():
         try:
             return _crosspost_via_drive(video_path, caption, ingest_wait_sec)
-        except Exception:
-            pass
+        except Exception as exc:
+            return {"ok": False, "error": sanitize_error(exc)}
 
-    try:
-        return _crosspost_via_telegram(video_path, caption, ingest_wait_sec)
-    except Exception as exc:
-        return {"ok": False, "error": sanitize_error(exc)}
+    return {"ok": False, "error": "Telegram CDN and Google Drive crosspost both failed."}
 
 
 def main() -> int:
