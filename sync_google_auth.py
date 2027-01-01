@@ -14,7 +14,10 @@ GH_DEFAULT_PATHS = [
     "gh",
     r"C:\Program Files\GitHub CLI\gh.exe",
 ]
-REPO = "Ai-explorer-09/hypevault-cloud-automation"
+REPOS = [
+    "Ai-explorer-09/hypevault-cloud-worker",
+    "Ai-explorer-09/hypevault-cloud-automation",
+]
 
 
 def _find_gh() -> str | None:
@@ -40,13 +43,14 @@ def main() -> int:
         print("  SKIP -> gh CLI not found; upload secrets manually in GitHub Settings.")
         return 0
 
-    for secret_name, path in [("YT_TOKEN_JSON", TOKEN_PATH), ("DRIVE_TOKEN_JSON", DRIVE_TOKEN_PATH)]:
-        val = Path(path).read_text(encoding="utf-8").strip()
-        subprocess.run(
-            [gh, "secret", "set", secret_name, "--repo", REPO, "--body", val],
-            check=True,
-        )
-        print(f"  OK -> Updated GitHub Secret: {secret_name}")
+    for repo in REPOS:
+        for secret_name, path in [("YT_TOKEN_JSON", TOKEN_PATH), ("DRIVE_TOKEN_JSON", DRIVE_TOKEN_PATH)]:
+            val = Path(path).read_text(encoding="utf-8").strip()
+            subprocess.run(
+                [gh, "secret", "set", secret_name, "--repo", repo, "--body", val],
+                check=True,
+            )
+            print(f"  OK -> Updated GitHub Secret {secret_name} on {repo}")
     print("\nAll tokens fresh and synced to GitHub Cloud!")
     return 0
 
