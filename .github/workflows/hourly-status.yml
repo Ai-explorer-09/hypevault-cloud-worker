@@ -7,6 +7,10 @@ on:
     - cron: "0 * * * *"
   workflow_dispatch:
 
+concurrency:
+  group: hypevault-hourly-status
+  cancel-in-progress: false
+
 permissions:
   contents: write
   actions: read
@@ -50,7 +54,7 @@ jobs:
 
       - name: Save Telegram updates & new scripts privately (Google Drive + Private Repo if applicable)
         run: |
-          python drive_state_sync.py push || true
+          python drive_state_sync.py push --files pdf_scripts_40.json telegram_cloud_state.json telegram_feedback.json telegram_creative_rules.txt || true
           if [ "${{ vars.DRIVE_ONLY_STATE }}" != "true" ]; then
             git config user.name "hypevault-bot"
             git config user.email "bot@hypevault.local"

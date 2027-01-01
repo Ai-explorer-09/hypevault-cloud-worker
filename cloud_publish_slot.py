@@ -47,7 +47,45 @@ def _load_state() -> dict:
     st.setdefault("next_hi_id", 1)
     st.setdefault("next_en_id", 2)
     st.setdefault("completed", [])
+    st.setdefault("skipped_scripts", [])
+    st.setdefault("fail_counts", {})
+    st.setdefault("consecutive_buffer_failures", 0)
     return st
+
+
+def _skipped_set(st: dict) -> set[tuple[int, str]]:
+    out: set[tuple[int, str]] = set()
+    for item in st.get("skipped_scripts", []):
+        try:
+            out.add((int(item["script_id"]), str(item["lang"])))
+        except Exception:
+            pass
+    return out
+
+
+def _record_script_failure(st: dict, sid: int, lang: str, reason: str, threshold: int = 2) -> bool:
+    """Increment failure count for (sid, lang); quarantine into skipped_scripts at threshold."""
+    key = f"{sid}_{lang}"
+    fc = st.setdefault("fail_counts", {})
+    fc[key] = int(fc.get(key, 0)) + 1
+    st["consecutive_buffer_failures"] = int(st.get("consecutive_buffer_failures", 0)) + 1
+    quarantined = False
+    if fc[key] >= threshold and (sid, lang) not in _skipped_set(st):
+        st.setdefault("skipped_scripts", []).append({
+            "script_id": sid,
+            "lang": lang,
+            "reason": str(reason)[:240],
+            "at_ist": datetime.now(IST).isoformat(),
+        })
+        quarantined = True
+    _save_state(st)
+    return quarantined
+
+
+def _advance_past_skipped(sid: int, lang: str, skipped: set[tuple[int, str]], max_id: int) -> int:
+    while (sid, lang) in skipped and sid <= max_id:
+        sid += 2
+    return sid
 
 
 def _save_state(st: dict) -> None:
@@ -190,7 +228,13 @@ def cmd_prepare_buffer(buffer_size: int, buffer_index: int, out_dir: Path) -> in
     return cmd_prepare(lang, out_dir, script_id=sid)
 
 
-def cmd_stage_next(buffer_size: int, out_dir: Path, gh_output: str = "") -> int:
+def cmd_stage_next(
+    buffer_size: int,
+    out_dir: Path,
+    gh_output: str = "",
+    chain_depth: int = 0,
+    max_chain: int = 6,
+) -> int:
     """Stage the next missing buffer slot (Gemini storyboard + voice/dub + check, NO Blender)."""
     ensure_dirs()
     state = _load_state()
@@ -199,20 +243,37 @@ def cmd_stage_next(buffer_size: int, out_dir: Path, gh_output: str = "") -> int:
         if gh_output:
             Path(gh_output).open("a", encoding="utf8").write("needed=false\n")
         return 0
+    if int(state.get("consecutive_buffer_failures", 0)) >= 3 and chain_depth > 0:
+        print("[cloud stage] Circuit breaker active (>=3 consecutive buffer failures); pausing auto-chain.")
+        if gh_output:
+            Path(gh_output).open("a", encoding="utf8").write("needed=false\n")
+        return 0
+
     max_id = get_max_script_id()
     from drive_queue import compute_missing_buffer_targets, list_ready_slots
-    ready = list_ready_slots()
+    ready = list_ready_slots(require_approved=True)
+    skipped = _skipped_set(state)
+    state["buffer_count"] = len(ready)
+    state["buffer_updated_ist"] = datetime.now(IST).isoformat()
+    _save_state(state)
+
+    priority_min = min(7, buffer_size)
     missing = compute_missing_buffer_targets(
         int(state.get("next_hi_id", 1)),
         int(state.get("next_en_id", 2)),
         max_id,
         ready,
         buffer_size=buffer_size,
+        skip_slots=skipped,
     )
-    print(f"[cloud stage] Ready in Drive: {len(ready)}/{buffer_size} | Missing: {len(missing)}", flush=True)
-    if not missing:
+    print(
+        f"[cloud stage] Verified Approved in Drive: {len(ready)}/{buffer_size} "
+        f"(min target={priority_min}) | Missing: {len(missing)} | Skipped: {len(skipped)}",
+        flush=True,
+    )
+    if not missing or len(ready) >= buffer_size:
         if gh_output:
-            Path(gh_output).open("a", encoding="utf8").write("needed=false\n")
+            Path(gh_output).open("a", encoding="utf8").write(f"needed=false\nready_count={len(ready)}\n")
         return 0
 
     chosen = None
@@ -244,6 +305,12 @@ def cmd_stage_next(buffer_size: int, out_dir: Path, gh_output: str = "") -> int:
         except Exception as exc:
             last_err = str(exc)
             print(f"[cloud stage] Staging PDF #{sid} ({lang.upper()}) failed ({last_err}); trying next candidate...", flush=True)
+            quarantined = _record_script_failure(state, sid, lang, f"stage failed: {last_err}", threshold=2)
+            if quarantined:
+                try:
+                    send_telegram(f"⏭️ Quarantined PDF #{sid} ({lang.upper()}) after repeated staging failure so queue stays moving.")
+                except Exception:
+                    pass
             shutil.rmtree(ENGINE_DIR / "bounce" / "clips" / clip_base, ignore_errors=True)
             shutil.rmtree(ENGINE_DIR / "bounce" / "clips" / target_name, ignore_errors=True)
 
@@ -268,12 +335,23 @@ def cmd_stage_next(buffer_size: int, out_dir: Path, gh_output: str = "") -> int:
     shutil.rmtree(src_dir, ignore_errors=True)
     if gh_output:
         with Path(gh_output).open("a", encoding="utf8") as fh:
-            fh.write(f"needed=true\nscript_id={sid}\nlang={lang}\nclip_name={target_name}\n")
+            fh.write(
+                f"needed=true\nscript_id={sid}\nlang={lang}\nclip_name={target_name}\n"
+                f"ready_count={len(ready)}\nchain_depth={chain_depth}\nmax_chain={max_chain}\n"
+            )
     return 0
 
 
-def cmd_finalize_staged(staged_dir: Path, segs_root: Path, buffer_size: int = 12) -> int:
-    """Combine parallel rendered segments, run post/QA, and upload to Google Drive buffer."""
+def cmd_finalize_staged(
+    staged_dir: Path,
+    segs_root: Path,
+    buffer_size: int = 12,
+    chain_depth: int = 0,
+    max_chain: int = 6,
+    auto_chain: bool = False,
+    gh_output: str = "",
+) -> int:
+    """Combine parallel rendered segments, run strict QA, verify Drive upload, and control chain."""
     ensure_dirs()
     slot_info = json.loads((staged_dir / "slot.json").read_text(encoding="utf8"))
     sid = int(slot_info["script_id"])
@@ -302,17 +380,22 @@ def cmd_finalize_staged(staged_dir: Path, segs_root: Path, buffer_size: int = 12
 
     meta_in = json.loads((clip_dir / "story_meta.json").read_text(encoding="utf8"))
     qa_rep = qa_audit.audit_clip(str(clip_dir), lang=lang, min_sec=90.0, expect_res="1080x1920", expect_fps=30)
-    if qa_rep.get("verdict") == "REJECTED" or qa_rep.get("hard_rejections"):
-        reasons = qa_rep.get("hard_rejections") or [f"score {qa_rep.get('score_100', 0)}/100 < threshold"]
+    if qa_rep.get("verdict") != "APPROVED" or qa_rep.get("hard_rejections"):
+        reasons = qa_rep.get("hard_rejections") or [
+            f"verdict={qa_rep.get('verdict')} score={qa_rep.get('score_100', 0)}/100 < 90"
+        ]
+        st_fail = _load_state()
+        quarantined = _record_script_failure(st_fail, sid, lang, "; ".join(str(r) for r in reasons[:2]), threshold=2)
         shutil.rmtree(clip_dir, ignore_errors=True)
         try:
+            q_note = "\n⏭️ Auto-quarantined so queue won't stall on this script." if quarantined else ""
             send_telegram(
-                f"🚫 QA REJECTED PDF #{sid} ({lang.upper()}) — NOT uploaded to Drive!\n"
-                f"Score: {qa_rep.get('score_100', 0)}/100\nReasons: {reasons[:3]}"
+                f"🚫 QA Gate Blocked PDF #{sid} ({lang.upper()}) — NOT added to Drive!\n"
+                f"Score: {qa_rep.get('score_100', 0)}/100 | Reasons: {reasons[:3]}{q_note}"
             )
         except Exception:
             pass
-        raise RuntimeError(f"QA rejected PDF #{sid} ({lang}): {reasons}")
+        raise RuntimeError(f"QA blocked PDF #{sid} ({lang}): {reasons}")
 
     import re as _re
     clean_title = _re.sub(r"\(\s*Script\s+Progress[^)]*\)", "", meta_in["title"], flags=_re.I).strip()
@@ -324,8 +407,8 @@ def cmd_finalize_staged(staged_dir: Path, segs_root: Path, buffer_size: int = 12
         "video_path": str(clip_dir / "out.mp4"),
         "qa_report_path": str(clip_dir / "qa_report.json"),
         "overall_score": qa_rep.get("overall_score", 0.0),
-        "approved_automated": qa_rep.get("approved_automated", False),
-        "human_review_required": True,
+        "approved_automated": True,
+        "human_review_required": False,
         "public_posting_enabled": False,
         "generated_at": datetime.now(IST).isoformat(),
     }
@@ -334,18 +417,31 @@ def cmd_finalize_staged(staged_dir: Path, segs_root: Path, buffer_size: int = 12
 
     from drive_queue import list_ready_slots, upload_slot
     upload_slot(sid, lang, clip_dir / "out.mp4", meta_file)
-    buf_now = len(list_ready_slots())
+    ready_verified = list_ready_slots(require_approved=True)
+    if (sid, lang) not in ready_verified:
+        raise RuntimeError(f"Drive upload verification failed for PDF #{sid} ({lang})")
+    buf_now = len(ready_verified)
     st = _load_state()
     st["buffer_count"] = buf_now
     st["buffer_updated_ist"] = datetime.now(IST).isoformat()
+    st["consecutive_buffer_failures"] = 0
     _save_state(st)
     shutil.rmtree(clip_dir, ignore_errors=True)
 
+    should_chain = bool(auto_chain and buf_now < buffer_size and (chain_depth + 1) < max_chain and not st.get("paused"))
+    if gh_output:
+        with Path(gh_output).open("a", encoding="utf8") as fh:
+            fh.write(
+                f"ready_count={buf_now}\nshould_chain={'true' if should_chain else 'false'}\n"
+                f"next_chain_depth={chain_depth + 1}\n"
+            )
+
+    tier_label = f"urgent 5-7 min target ({buf_now}/7)" if buf_now < 7 else f"preferred 10-12 buffer ({buf_now}/{buffer_size})"
     try:
         send_telegram(
-            f"📦 HypeVault Cloud Buffer Ready ({buf_now}/{buffer_size})\n"
-            f"✅ Pre-rendered PDF #{sid} ({lang.upper()}): {meta_in['title']}\n"
-            f"📊 QA Score: {qa_rep.get('score_100', 0)}/100 (~{buf_now / 4:.1f} days ahead)"
+            f"📦 HypeVault Approved Backup Added ({tier_label})\n"
+            f"✅ PDF #{sid} ({lang.upper()}): {clean_title}\n"
+            f"📊 Strict QA Score: {qa_rep.get('score_100', 0)}/100 (Verified in Google Drive)"
         )
     except Exception:
         pass
@@ -353,19 +449,21 @@ def cmd_finalize_staged(staged_dir: Path, segs_root: Path, buffer_size: int = 12
 
 
 def cmd_fetch(slot: str, bundle_dir: Path) -> int:
-    """Try pulling pre-rendered MP4 + metadata for the active slot from Google Drive."""
+    """Try pulling pre-rendered QA-approved MP4 + metadata for the active slot from Google Drive."""
     ensure_dirs()
     state = _load_state()
     if state.get("paused"):
         print("[cloud fetch] Auto-posting is PAUSED via Telegram.")
         return 0
+    max_id = get_max_script_id()
     sid, lang = _slot_target(state, slot)
-    if sid > get_max_script_id():
+    sid = _advance_past_skipped(sid, lang, _skipped_set(state), max_id)
+    if sid > max_id:
         print(f"[cloud fetch] All {lang.upper()} PDF scripts completed.")
         return 0
     from drive_queue import download_slot, list_ready_slots
     try:
-        state["buffer_count"] = len(list_ready_slots())
+        state["buffer_count"] = len(list_ready_slots(require_approved=True))
         state["buffer_updated_ist"] = datetime.now(IST).isoformat()
         _save_state(state)
     except Exception:
@@ -384,8 +482,10 @@ def cmd_publish(slot: str, bundle_dir: Path, no_cpu_render: bool = False) -> int
     if state.get("paused"):
         print("[cloud publish] Auto-posting is PAUSED via Telegram ('resume' to restart). Skipping.")
         return 0
+    max_id = get_max_script_id()
     sid, lang = _slot_target(state, slot)
-    if sid > get_max_script_id():
+    sid = _advance_past_skipped(sid, lang, _skipped_set(state), max_id)
+    if sid > max_id:
         print(f"[cloud publish] All {lang.upper()} PDF scripts completed. Exiting.")
         return 0
 
@@ -402,7 +502,13 @@ def cmd_publish(slot: str, bundle_dir: Path, no_cpu_render: bool = False) -> int
 
     if not meta_file.exists() or not mp4_file.exists() or ready_sid != sid:
         try:
-            from drive_queue import download_slot
+            from drive_queue import download_slot, list_ready_slots
+            ready_verified = list_ready_slots(require_approved=True)
+            if (sid, lang) not in ready_verified:
+                # If requested sid isn't ready yet, check if a later approved backup for the same language is ready
+                alt_sids = sorted(k[0] for k in ready_verified if k[1] == lang and k[0] >= sid)
+                if alt_sids:
+                    sid = alt_sids[0]
             if download_slot(sid, lang, bundle_dir):
                 ready_sid = sid
         except Exception as exc:
@@ -410,17 +516,23 @@ def cmd_publish(slot: str, bundle_dir: Path, no_cpu_render: bool = False) -> int
 
     if not meta_file.exists() or not mp4_file.exists() or ready_sid != sid:
         if no_cpu_render:
+            try:
+                from drive_queue import list_ready_slots
+                state["buffer_count"] = len(list_ready_slots(require_approved=True))
+                state["buffer_updated_ist"] = datetime.now(IST).isoformat()
+                _save_state(state)
+            except Exception:
+                pass
             msg = (
-                f"⚠️ HypeVault Buffer Empty for [{slot}] (PDF #{sid} {lang.upper()})\n"
-                f"Skipped slow CPU render to protect your 2,000 GitHub min limit.\n"
-                f"Please run colab_kaggle_buffer.ipynb (Free GPU) or fill_buffer_local.py to pre-fill 12–24 videos!"
+                f"⚠️ HypeVault Slot Skipped [{slot}] — No approved backup ready in Google Drive for PDF #{sid} ({lang.upper()}).\n"
+                f"Buffer count: {state.get('buffer_count', 0)}. Cloud Builder will replenish automatically."
             )
-            print(msg, file=sys.stderr)
+            print(msg, flush=True)
             try:
                 send_telegram(msg)
             except Exception:
                 pass
-            return 1
+            return 0
         print(f"[cloud publish] Bundle missing/mismatched ({ready_sid} != {sid}) for {lang.upper()}; preparing PDF script #{sid} now...")
         cmd_prepare(lang, bundle_dir, script_id=sid)
 
@@ -428,6 +540,8 @@ def cmd_publish(slot: str, bundle_dir: Path, no_cpu_render: bool = False) -> int
         raise FileNotFoundError(f"Missing prepared files in {bundle_dir} ({mp4_file.name}, {meta_file.name})")
 
     meta = json.loads(meta_file.read_text(encoding="utf8"))
+    if not bool(meta.get("approved_automated")):
+        raise RuntimeError(f"Refusing to publish unapproved bundle for PDF #{sid} ({lang.upper()}).")
     title = meta["title"]
     desc = meta["description"]
     tags = meta.get("tags", ["shorts", "roblox", "storytime", "hypevault"])
@@ -444,6 +558,11 @@ def cmd_publish(slot: str, bundle_dir: Path, no_cpu_render: bool = False) -> int
         privacy_status="public",
         allow_interactive=False,
     )
+    yt_url = str(yt_res.get("url") or "").strip()
+    yt_id = str(yt_res.get("id") or "").strip()
+    if not yt_url and not yt_id:
+        raise RuntimeError(f"YouTube upload returned no video ID/URL ({yt_res}); preserving backup in Drive.")
+
     try:
         ig_res = crosspost_reel(
             video_path=mp4_file,
@@ -459,27 +578,31 @@ def cmd_publish(slot: str, bundle_dir: Path, no_cpu_render: bool = False) -> int
         "script_id": sid,
         "lang": lang,
         "title": title,
-        "youtube_url": yt_res.get("url", ""),
+        "youtube_url": yt_url,
+        "youtube_id": yt_id,
         "instagram_ok": bool(ig_res.get("ok")),
         "published_at_ist": datetime.now(IST).isoformat(),
     }
     state.setdefault("completed", []).append(entry)
+    next_ptr = _advance_past_skipped(sid + 2, lang, _skipped_set(state), max_id)
     if lang == "hi":
-        state["next_hi_id"] = sid + 2
+        state["next_hi_id"] = next_ptr
     else:
-        state["next_en_id"] = sid + 2
+        state["next_en_id"] = next_ptr
+    _save_state(state)
+    append_history(entry)
 
+    # Strictly preserve Drive backup until AFTER YouTube publication + state/history persistence succeed
     remaining_buf = None
     try:
         from drive_queue import delete_slot, list_ready_slots
         delete_slot(sid, lang)
-        remaining_buf = len(list_ready_slots())
+        remaining_buf = len(list_ready_slots(require_approved=True))
         state["buffer_count"] = remaining_buf
         state["buffer_updated_ist"] = datetime.now(IST).isoformat()
+        _save_state(state)
     except Exception:
         pass
-    _save_state(state)
-    append_history(entry)
 
     buf_line = ""
     if remaining_buf is not None:
@@ -526,11 +649,17 @@ def main() -> int:
     p_stage.add_argument("--buffer-size", type=int, default=12)
     p_stage.add_argument("--out-dir", default="staged_bundle")
     p_stage.add_argument("--gh-output", default="")
+    p_stage.add_argument("--chain-depth", type=int, default=0)
+    p_stage.add_argument("--max-chain", type=int, default=6)
 
     p_fin = sub.add_parser("finalize-staged", help="Mix shards, run QA, and upload staged video to Drive.")
     p_fin.add_argument("--staged-dir", default="staged_bundle")
     p_fin.add_argument("--segs-root", default="shard_outputs")
     p_fin.add_argument("--buffer-size", type=int, default=12)
+    p_fin.add_argument("--chain-depth", type=int, default=0)
+    p_fin.add_argument("--max-chain", type=int, default=6)
+    p_fin.add_argument("--auto-chain", action="store_true")
+    p_fin.add_argument("--gh-output", default="")
 
     p_fetch = sub.add_parser("fetch", help="Download active slot from Google Drive buffer only (no render).")
     p_fetch.add_argument("--slot", choices=["morning_hi", "morning_en", "evening_hi", "evening_en"], default=None)
@@ -548,9 +677,23 @@ def main() -> int:
         if args.cmd == "prepare-buffer":
             return cmd_prepare_buffer(args.buffer_size, args.buffer_index, Path(args.out_dir))
         if args.cmd == "stage-next":
-            return cmd_stage_next(args.buffer_size, Path(args.out_dir), gh_output=args.gh_output)
+            return cmd_stage_next(
+                args.buffer_size,
+                Path(args.out_dir),
+                gh_output=args.gh_output,
+                chain_depth=args.chain_depth,
+                max_chain=args.max_chain,
+            )
         if args.cmd == "finalize-staged":
-            return cmd_finalize_staged(Path(args.staged_dir), Path(args.segs_root), buffer_size=args.buffer_size)
+            return cmd_finalize_staged(
+                Path(args.staged_dir),
+                Path(args.segs_root),
+                buffer_size=args.buffer_size,
+                chain_depth=args.chain_depth,
+                max_chain=args.max_chain,
+                auto_chain=args.auto_chain,
+                gh_output=args.gh_output,
+            )
         state_now = _load_state()
         slot = args.slot or _detect_slot(state_now)
         if args.cmd == "fetch":

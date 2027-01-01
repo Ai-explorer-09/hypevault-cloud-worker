@@ -116,8 +116,13 @@ foreach ($kv in $SecretsMap.GetEnumerator()) {
     $kv.Value | & $GhExe secret set $kv.Key --repo $WorkerRepo
     if ($LASTEXITCODE -ne 0) { throw "Failed setting secret $($kv.Key)" }
 }
+if (Test-Path "$Root\credentials\instagram_direct.json") {
+    $igDirVal = (Get-Content "$Root\credentials\instagram_direct.json" -Raw).Trim()
+    if ($igDirVal) { $igDirVal | & $GhExe secret set IG_DIRECT_JSON --repo $WorkerRepo }
+}
 & $GhExe variable set ENABLE_AUTO_PUBLISH --repo $WorkerRepo --body "true"
 & $GhExe variable set DRIVE_ONLY_STATE --repo $WorkerRepo --body "true"
+& $GhExe variable set ALLOW_BUFFER_AUTO_CHAIN --repo $WorkerRepo --body "true"
 
 Write-Host "[5/6] Disabling old private repo cron so it never burns quota or double-posts..."
 & $GhExe variable set ENABLE_AUTO_PUBLISH --repo $OldRepo --body "false"
@@ -131,7 +136,7 @@ foreach ($rid in ($oldRuns -split "\r?\n")) {
     if ($rid.Trim()) { & $GhExe run cancel $rid.Trim() --repo $WorkerRepo 2>$null | Out-Null }
 }
 
-& $GhExe workflow run cloud-buffer-fill.yml --repo $WorkerRepo
+& $GhExe workflow run cloud-buffer-fill.yml --repo $WorkerRepo -f buffer_size=12 -f auto_chain=false
 & $GhExe workflow run hourly-status.yml --repo $WorkerRepo
 
 Write-Host "`nDONE! Your 100% laptop-off, unlimited-minute cloud automation is LIVE on $WorkerRepo!"

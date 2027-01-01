@@ -27,6 +27,7 @@ from telegram_notifier import get_telegram_creds
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 DRIVE_TOKEN_PATH = CREDS_DIR / "drive_token.json"
 IG_WEBHOOK_PATH = CREDS_DIR / "instagram_webhook.json"
+IG_DIRECT_PATH = CREDS_DIR / "instagram_direct.json"
 DEFAULT_IG_WEBHOOK = os.environ.get("IG_WEBHOOK_URL", "").strip()
 MAX_TG_BYTES = 18_500_000
 
@@ -247,6 +248,52 @@ def _crosspost_via_drive(video_path: Path, caption: str, wait_sec: int) -> dict[
     return {"ok": 200 <= status_code < 300, "via": "drive", "status_code": status_code}
 
 
+def _crosspost_via_meta_direct(video_url: str, caption: str) -> dict[str, Any] | None:
+    """Optional 100% free direct Meta Graph API Reels publisher (bypasses Zapier when configured)."""
+    token = os.environ.get("IG_ACCESS_TOKEN", "").strip()
+    ig_user_id = os.environ.get("IG_USER_ID", "").strip()
+    if (not token or not ig_user_id) and IG_DIRECT_PATH.exists():
+        try:
+            dcfg = json.loads(IG_DIRECT_PATH.read_text(encoding="utf-8"))
+            token = token or str(dcfg.get("access_token", "")).strip()
+            ig_user_id = ig_user_id or str(dcfg.get("ig_user_id", "")).strip()
+        except Exception:
+            pass
+    if not token or not ig_user_id:
+        return None
+
+    def _graph_post(path: str, params: dict[str, str]) -> dict[str, Any]:
+        body = urllib.parse.urlencode(params).encode("utf-8")
+        req = urllib.request.Request(f"https://graph.facebook.com/v21.0/{path}", data=body, method="POST")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    c_res = _graph_post(
+        f"{ig_user_id}/media",
+        {"media_type": "REELS", "video_url": video_url, "caption": caption[:2200], "access_token": token},
+    )
+    creation_id = c_res.get("id")
+    if not creation_id:
+        return {"ok": False, "via": "meta_direct", "error": f"Container failed: {c_res}"}
+
+    for _ in range(18):
+        time.sleep(5)
+        st_url = (
+            f"https://graph.facebook.com/v21.0/{creation_id}?"
+            + urllib.parse.urlencode({"fields": "status_code", "access_token": token})
+        )
+        st = json.loads(urllib.request.urlopen(st_url, timeout=20).read().decode("utf-8")).get("status_code")
+        if st == "FINISHED":
+            break
+        if st in ("ERROR", "EXPIRED"):
+            return {"ok": False, "via": "meta_direct", "error": f"Meta processing status={st}"}
+
+    p_res = _graph_post(f"{ig_user_id}/media_publish", {"creation_id": str(creation_id), "access_token": token})
+    if p_res.get("id"):
+        return {"ok": True, "via": "meta_direct", "id": p_res["id"]}
+    return {"ok": False, "via": "meta_direct", "error": f"Publish failed: {p_res}"}
+
+
 def _crosspost_via_telegram(video_path: Path, caption: str, wait_sec: int) -> dict[str, Any]:
     token, chat_id = get_telegram_creds()
     if not token or not chat_id:
@@ -278,6 +325,10 @@ def _crosspost_via_telegram(video_path: Path, caption: str, wait_sec: int) -> di
             return {"ok": False, "error": f"Telegram getFile failed: {gf}"}
 
         public_url = f"https://api.telegram.org/file/bot{token}/{fpath}"
+        direct_res = _crosspost_via_meta_direct(public_url, caption)
+        if direct_res is not None:
+            return direct_res
+
         status_code = _trigger_zapier_webhook(public_url, caption)
         # Keep Telegram .mp4 URL live >= 110s so Meta Reels download & media_publish (~100s) complete before deleteMessage
         time.sleep(max(110, wait_sec))

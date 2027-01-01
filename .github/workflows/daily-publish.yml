@@ -22,6 +22,10 @@ permissions:
   contents: write
   actions: write
 
+concurrency:
+  group: hypevault-daily-publish
+  cancel-in-progress: false
+
 jobs:
   publish-next-slot:
     if: vars.ENABLE_AUTO_PUBLISH == 'true'
@@ -50,6 +54,7 @@ jobs:
           printf '%s' '${{ secrets.DRIVE_TOKEN_JSON }}' > credentials/drive_token.json
           printf '%s' '${{ secrets.TG_CREDS_JSON }}' > credentials/telegram.json
           printf '%s' '${{ secrets.IG_WEBHOOK_JSON }}' > credentials/instagram_webhook.json
+          [ -n '${{ secrets.IG_DIRECT_JSON }}' ] && printf '%s' '${{ secrets.IG_DIRECT_JSON }}' > credentials/instagram_direct.json || true
           python drive_state_sync.py pull || true
 
       - name: Fetch Pre-Rendered Bundle (Google Drive Queue First -> Release Fallback)

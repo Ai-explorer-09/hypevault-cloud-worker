@@ -177,12 +177,12 @@ def build_report(
         conclusion = str(r.get("conclusion", "") or "")
         created = _parse_iso_utc(r.get("createdAt"))
         if status in ("in_progress", "queued", "waiting"):
-            if "Prepare" in wf:
+            if "Buffer Builder" in wf or "Prepare" in wf:
                 active_prep = True
             elif "Poster" in wf:
                 active_pub = True
         elif conclusion == "failure" and created and (now_utc - created) <= timedelta(minutes=75):
-            if "Prepare" in wf or "Poster" in wf:
+            if "Buffer Builder" in wf or "Prepare" in wf or "Poster" in wf:
                 recent_failure = f"{wf} failed recently"
 
     ready_bundles: list[str] = []

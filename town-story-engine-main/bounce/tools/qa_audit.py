@@ -220,6 +220,54 @@ def _check_vo_asr(vo_path: str, expected_words: list[str], lang: str, clip_dir: 
         return {"ok": True, "similarity": qc_meta.get("mean_asr_ratio", 0.85), "note": f"ASR fallback ({exc})"}
 
 
+def _visual_sheet_check(clip_dir: str, plan: dict) -> dict:
+    """Inspect contact sheet_01.jpg with free-tier Gemini Vision before approving backup video."""
+    sheets = sorted(glob.glob(os.path.join(clip_dir, "sheet_*.jpg")))
+    if not sheets:
+        return {"checked": False, "reason": "no contact sheet"}
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return {"checked": False, "reason": "no GEMINI_API_KEY"}
+    try:
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=api_key)
+        img_bytes = open(sheets[0], "rb").read()
+        prompt = (
+            "Inspect this vertical 9:16 Roblox 3D story contact sheet.\n"
+            "Verify: (1) characters and props render visibly across varied shots, "
+            "(2) English subtitles at the bottom-center are readable and not cropped off-screen, "
+            "(3) no severe black/corrupted frames or glitch artifacts.\n"
+            "Return JSON ONLY: "
+            '{"visual_ok": true, "caption_legibility_ok": true, "severe_corruption": false, "reason": "brief summary"}'
+        )
+        last_err = ""
+        for model in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
+            try:
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=[
+                        types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"),
+                        prompt,
+                    ],
+                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
+                )
+                data = json.loads((resp.text or "{}").strip())
+                return {
+                    "checked": True,
+                    "visual_ok": bool(data.get("visual_ok", True)),
+                    "caption_legibility_ok": bool(data.get("caption_legibility_ok", True)),
+                    "severe_corruption": bool(data.get("severe_corruption", False)),
+                    "reason": str(data.get("reason", "ok"))[:180],
+                }
+            except Exception as exc:
+                last_err = str(exc)
+        return {"checked": False, "reason": f"vision skipped ({last_err[:80]})"}
+    except Exception as exc:
+        return {"checked": False, "reason": f"vision unavailable ({str(exc)[:80]})"}
+
+
 def audit_clip(
     clip_dir: str,
     lang: str = "en",
@@ -417,8 +465,20 @@ def audit_clip(
     pts["11_editing_pacing"] = round(max(0.0, s11), 2)
     pts["14_en_hi_parity"] = round(max(0.0, s14), 2)
 
-    # 12. Retention Potential (4 pts)
-    pts["12_retention_potential"] = 3.8 if len(beats) >= 24 else 2.5
+    # 12. Retention Potential + Visual Sheet Inspection (4 pts)
+    s12 = 3.8 if len(beats) >= 24 else 2.5
+    vis_rep = _visual_sheet_check(clip_dir, plan)
+    if vis_rep.get("checked"):
+        if not vis_rep.get("caption_legibility_ok", True):
+            s12 -= 1.8
+            hard_rejects.append(f"Visual check: illegible/cropped captions ({vis_rep.get('reason', '')})")
+        if not vis_rep.get("visual_ok", True):
+            s12 -= 1.8
+            if vis_rep.get("severe_corruption"):
+                hard_rejects.append(f"Visual check failed: {vis_rep.get('reason', '')}")
+            else:
+                warnings.append(f"Visual check note: {vis_rep.get('reason', '')}")
+    pts["12_retention_potential"] = round(max(0.0, s12), 2)
 
     # 13. Technical Rendering Spec & Pixel Scan (5 pts) [HARD REJECT on black/flat/frozen/<90s/desync]
     probe_summary = {}
@@ -500,6 +560,7 @@ def audit_clip(
         "hard_rejections": hard_rejects,
         "warnings": warnings,
         "defective_timestamps": defective_ts,
+        "visual_sheet_review": vis_rep,
         "voiceover_asr": asr,
         "audio_metrics": aud,
         "mp4_probe": probe_summary,
@@ -528,7 +589,7 @@ def main() -> int:
     ap.add_argument("--expect-fps", type=int, default=30)
     args = ap.parse_args()
     rep = audit_clip(args.clip, args.lang, args.min_sec, args.expect_res, args.expect_fps)
-    return 0 if rep["verdict"] in ("APPROVED", "IMPROVE_AND_REGENERATE") and not rep["hard_rejections"] else 1
+    return 0 if rep["verdict"] == "APPROVED" and not rep["hard_rejections"] else 1
 
 
 if __name__ == "__main__":

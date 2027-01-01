@@ -32,17 +32,17 @@ def _ensure_queue_folder(drive: Any) -> str:
     return created["id"]
 
 
-def list_ready_slots() -> dict[tuple[int, str], dict[str, str]]:
-    """Return {(script_id, lang): {'mp4_id': ..., 'meta_id': ...}} for complete pairs in Drive."""
+def list_ready_slots(require_approved: bool = False) -> dict[tuple[int, str], dict[str, Any]]:
+    """Return {(script_id, lang): {'mp4_id': ..., 'meta_id': ..., 'mp4_bytes': ...}} for complete pairs in Drive."""
     drive = get_drive_service(allow_interactive=False)
     folder_id = _ensure_queue_folder(drive)
     q = f"'{folder_id}' in parents and trashed=false"
-    items: dict[tuple[int, str], dict[str, str]] = {}
+    items: dict[tuple[int, str], dict[str, Any]] = {}
     page_token = None
     while True:
         res = (
             drive.files()
-            .list(q=q, fields="nextPageToken, files(id, name)", pageSize=200, pageToken=page_token)
+            .list(q=q, fields="nextPageToken, files(id, name, size)", pageSize=200, pageToken=page_token)
             .execute()
         )
         for f in res.get("files", []):
@@ -53,11 +53,34 @@ def list_ready_slots() -> dict[tuple[int, str], dict[str, str]]:
             lang = m.group(2)
             ext = m.group(3)
             slot = items.setdefault((sid, lang), {})
-            slot["mp4_id" if ext == "mp4" else "meta_id"] = f["id"]
+            if ext == "mp4":
+                slot["mp4_id"] = f["id"]
+                slot["mp4_bytes"] = int(f.get("size") or 0)
+            else:
+                slot["meta_id"] = f["id"]
         page_token = res.get("nextPageToken")
         if not page_token:
             break
-    return {k: v for k, v in items.items() if "mp4_id" in v and "meta_id" in v}
+
+    complete = {
+        k: v for k, v in items.items()
+        if "mp4_id" in v and "meta_id" in v and int(v.get("mp4_bytes", 0)) > 500_000
+    }
+    if not require_approved:
+        return complete
+
+    verified: dict[tuple[int, str], dict[str, Any]] = {}
+    for k, v in complete.items():
+        try:
+            raw = drive.files().get_media(fileId=v["meta_id"]).execute()
+            meta = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw))
+            if bool(meta.get("approved_automated")):
+                v["overall_score"] = meta.get("overall_score", 0.0)
+                v["title"] = meta.get("title", "")
+                verified[k] = v
+        except Exception:
+            pass
+    return verified
 
 
 def upload_slot(script_id: int, lang: str, mp4_path: Path, meta_path: Path) -> None:
@@ -137,20 +160,24 @@ def compute_missing_buffer_targets(
     next_hi_id: int,
     next_en_id: int,
     max_id: int,
-    ready: dict[tuple[int, str], dict[str, str]],
+    ready: dict[tuple[int, str], Any],
     buffer_size: int = 24,
+    skip_slots: set[tuple[int, str]] | None = None,
 ) -> list[tuple[int, str]]:
     """Return ordered upcoming (script_id, lang) targets not yet in Google Drive buffer (up to buffer_size)."""
+    skip = skip_slots or set()
     hi_c = int(next_hi_id)
     en_c = int(next_en_id)
     desired: list[tuple[int, str]] = []
     while len(desired) < buffer_size and (hi_c <= max_id or en_c <= max_id):
         if hi_c <= max_id:
-            desired.append((hi_c, "hi"))
+            if (hi_c, "hi") not in skip:
+                desired.append((hi_c, "hi"))
             hi_c += 2
         if len(desired) >= buffer_size:
             break
         if en_c <= max_id:
-            desired.append((en_c, "en"))
+            if (en_c, "en") not in skip:
+                desired.append((en_c, "en"))
             en_c += 2
-    return [(sid, lg) for (sid, lg) in desired if (sid, lg) not in ready]
+    return [(sid, lg) for (sid, lg) in desired if (sid, lg) not in ready and (sid, lg) not in skip]
