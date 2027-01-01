@@ -71,8 +71,8 @@ final = QUALITY in ("final", "master")
 crisp = QUALITY == "crisp"
 fast = QUALITY == "fast"
 for attr, val in (("use_shadows", not fast), ("use_raytracing", QUALITY == "master"),
-                  ("shadow_ray_count", 3 if final else 1),
-                  ("shadow_step_count", 12 if final else (3 if crisp else 6)),
+                  ("shadow_ray_count", 2 if final else 1),
+                  ("shadow_step_count", 8 if final else (3 if crisp else 6)),
                   ("use_fast_gi", QUALITY == "master"),
                   ("fast_gi_distance", 6.0),
                   ("shadow_resolution_scale", 1.0 if final else 0.5),
@@ -445,13 +445,13 @@ def _ground_z(x, y):
 
 
 CONTACT_SHADOWS = {}
-if QUALITY == "fast":
+if True:
     sh_mat = bpy.data.materials.new("contact_shadow_mat")
     sh_mat.use_nodes = True
     bsdf = sh_mat.node_tree.nodes.get("Principled BSDF")
     if bsdf:
         bsdf.inputs["Base Color"].default_value = (0.01, 0.015, 0.03, 1.0)
-        bsdf.inputs["Alpha"].default_value = 0.36
+        bsdf.inputs["Alpha"].default_value = 0.36 if fast else 0.18
         bsdf.inputs["Roughness"].default_value = 1.0
     sh_me = bpy.data.meshes.new("contact_shadow")
     n_pts = 20

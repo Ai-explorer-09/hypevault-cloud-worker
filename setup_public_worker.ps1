@@ -15,8 +15,34 @@ Write-Host "[1/6] Preserving live cloud progress from Google Drive & clearing QA
 python drive_state_sync.py pull
 python -c "from drive_queue import delete_slot; delete_slot(15, 'hi')" 2>$null | Out-Null
 
-Write-Host "[2/6] Building clean public worker tree (0 secrets, 0 private scripts, clean history)..."
-$Stage = Join-Path $env:TEMP "hv_public_worker_stage"
+Write-Host "[2/6] Preparing delta-sync public worker tree (0 secrets, 0 private scripts)..."
+$Stage = Join-Path $env:LOCALAPPDATA "HypeVault\worker_stage"
+New-Item -ItemType Directory -Path (Split-Path $Stage) -Force | Out-Null
+
+$oldEAP = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& $GhExe repo view $WorkerRepo 2>$null | Out-Null
+$repoExists = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = $oldEAP
+
+$GitCache = Join-Path $env:LOCALAPPDATA "HypeVault\worker_git_tmp"
+if (Test-Path $GitCache) { Remove-Item $GitCache -Recurse -Force }
+
+if ($repoExists) {
+    if (-not (Test-Path (Join-Path $Stage ".git"))) {
+        if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
+        & $GitExe clone --depth 1 "https://github.com/$WorkerRepo.git" $Stage
+        if ($LASTEXITCODE -ne 0) { throw "Shallow clone failed (exit $LASTEXITCODE)" }
+    } else {
+        Push-Location $Stage
+        & $GitExe fetch --depth 1 origin main
+        if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Git fetch failed (exit $LASTEXITCODE)" }
+        & $GitExe checkout -B main origin/main | Out-Null
+        Pop-Location
+    }
+    Move-Item (Join-Path $Stage ".git") $GitCache
+}
+
 if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 New-Item -ItemType Directory -Path $Stage | Out-Null
 
@@ -40,24 +66,39 @@ Get-ChildItem $Stage -Directory -Recurse -Filter "__pycache__" -ErrorAction Sile
 '{"scripts": []}' | Set-Content (Join-Path $Stage "pdf_scripts_40.json") -Encoding UTF8
 
 Set-Location $Stage
-& $GitExe init -b main | Out-Null
+if (Test-Path $GitCache) {
+    Move-Item $GitCache (Join-Path $Stage ".git")
+} else {
+    & $GitExe init -b main | Out-Null
+    & $GitExe remote add origin "https://github.com/$WorkerRepo.git"
+}
 & $GitExe config user.name "HypeVault Bot"
 & $GitExe config user.email "bot@hypevault.local"
+& $GitExe config http.postBuffer 524288000
+& $GitExe config http.lowSpeedLimit 0
+& $GitExe config http.lowSpeedTime 999999
 & $GitExe add -A | Out-Null
-& $GitExe commit -m "HypeVault parallel cloud worker (unlimited Actions + private Drive state)" | Out-Null
-
-Write-Host "[3/6] Creating/pushing public GitHub worker repo: $WorkerRepo ..."
-$oldEAP = $ErrorActionPreference
+$oldEAP2 = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
-& $GhExe repo view $WorkerRepo 2>$null | Out-Null
-$repoExists = ($LASTEXITCODE -eq 0)
-$ErrorActionPreference = $oldEAP
+& $GitExe diff --cached --quiet
+$hasChanges = ($LASTEXITCODE -ne 0)
+$ErrorActionPreference = $oldEAP2
+if ($hasChanges) {
+    & $GitExe commit -m "HypeVault parallel cloud worker (unlimited Actions + private Drive state)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Git commit failed (exit $LASTEXITCODE)" }
+} else {
+    Write-Host "No code diff vs remote main."
+}
 
+Write-Host "[3/6] Pushing delta update to public GitHub worker repo: $WorkerRepo ..."
 if (-not $repoExists) {
     & $GhExe repo create $WorkerRepo --public --source=. --remote=origin --push
+    if ($LASTEXITCODE -ne 0) { throw "GitHub repo create/push failed (exit $LASTEXITCODE)" }
+} elseif ($hasChanges) {
+    & $GitExe push -u origin main
+    if ($LASTEXITCODE -ne 0) { throw "Git push failed (exit $LASTEXITCODE)" }
 } else {
-    & $GitExe remote add origin "https://github.com/$WorkerRepo.git"
-    & $GitExe push -u origin main --force
+    Write-Host "Remote $WorkerRepo is already up to date."
 }
 
 Write-Host "[4/6] Copying credentials as GitHub Secrets & configuring variables..."
@@ -81,9 +122,14 @@ foreach ($kv in $SecretsMap.GetEnumerator()) {
 Write-Host "[5/6] Disabling old private repo cron so it never burns quota or double-posts..."
 & $GhExe variable set ENABLE_AUTO_PUBLISH --repo $OldRepo --body "false"
 
-Write-Host "[6/6] Cleaning local render temp files & launching first parallel buffer build..."
+Write-Host "[6/6] Cleaning local render temp files & launching parallel buffer build..."
 Remove-Item "town-story-engine-main\bounce\clips\pdf_01*" -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue
+if (Test-Path $GitCache) { Remove-Item $GitCache -Recurse -Force -ErrorAction SilentlyContinue }
+
+$oldRuns = & $GhExe run list --repo $WorkerRepo --workflow=cloud-buffer-fill.yml --status in_progress --json databaseId --jq '.[].databaseId' 2>$null
+foreach ($rid in ($oldRuns -split "\r?\n")) {
+    if ($rid.Trim()) { & $GhExe run cancel $rid.Trim() --repo $WorkerRepo 2>$null | Out-Null }
+}
 
 & $GhExe workflow run cloud-buffer-fill.yml --repo $WorkerRepo
 & $GhExe workflow run hourly-status.yml --repo $WorkerRepo

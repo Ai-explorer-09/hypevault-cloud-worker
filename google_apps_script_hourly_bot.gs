@@ -96,7 +96,8 @@ function hourlyTelegramUpdate() {
     : 'Check Google Drive HypeVault_Cloud_Queue';
 
   const doneCount = (state.completed || []).length;
-  const pct = Math.round((doneCount / 120) * 100);
+  const totalScripts = Number(props.getProperty('TOTAL_SCRIPTS') || '430');
+  const pct = totalScripts ? Math.round((doneCount / totalScripts) * 100) : 0;
 
   const report = [
     'HYPEVAULT HOURLY UPDATE',
@@ -112,7 +113,7 @@ function hourlyTelegramUpdate() {
     `- Status: ${state.paused ? 'PAUSED' : 'ACTIVE (Auto-posting ON)'}`,
     '',
     '3. Script Progress:',
-    `- ${doneCount} / 120 done (${pct}% | Next HI: #${state.next_hi_id} | Next EN: #${state.next_en_id})`,
+    `- ${doneCount} / ${totalScripts} done (${pct}% | Next HI: #${state.next_hi_id} | Next EN: #${state.next_en_id})`,
     '- Slots (IST): 8 AM HI | 9 AM EN | 6 PM HI | 7 PM EN'
   ].join('\n');
 

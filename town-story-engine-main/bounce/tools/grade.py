@@ -19,8 +19,9 @@ import numpy as np
 
 PRESETS = {
     # v2 (user 2026-11-18: "slightly brighter, slightly less contrast and saturation, don't change it a lot")
-    "vivid": dict(clarity=0.35, clarity_sigma=0.022, contrast=0.30, black=0.012, gamma=0.93, vibrance=0.55,
-                  sat=1.05, warm=0.04, shadow_cool=0.0, green_damp=0.3, green_warm=0.10, bloom=0.18),
+    "vivid": dict(clarity=0.36, clarity_sigma=0.022, contrast=0.32, black=0.014, gamma=0.93, vibrance=0.58,
+                  sat=1.06, warm=0.05, shadow_cool=0.04, green_damp=0.28, green_warm=0.10, bloom=0.22,
+                  vignette=0.13, sharpen=0.18),
     "vivid_v1": dict(clarity=0.45, clarity_sigma=0.022, contrast=0.42, black=0.025, gamma=1.0, vibrance=0.75,
                      sat=1.12, warm=0.05, shadow_cool=0.0, green_damp=0.3, green_warm=0.10, bloom=0.22),
 }
@@ -61,6 +62,14 @@ def grade(rgb, p):
         hi = np.clip((x - 0.78) / 0.22, 0.0, 1.0) * x
         glow = cv2.GaussianBlur(hi, (0, 0), max(3.0, 0.024 * x.shape[1]))
         x = x + bloom * glow
+    vig = p.get("vignette", 0.0)
+    if vig > 0:
+        H_i, W_i = x.shape[:2]
+        yy = np.linspace(-1.0, 1.0, H_i, dtype=np.float32)[:, None]
+        xx = np.linspace(-1.0, 1.0, W_i, dtype=np.float32)[None, :]
+        r2 = (xx * xx) * 0.85 + (yy * yy) * 0.65
+        v_mask = 1.0 - vig * np.clip((r2 - 0.35) / 1.1, 0.0, 1.0)
+        x = x * v_mask[..., None]
     return np.clip(x, 0, 1)
 
 
@@ -68,10 +77,15 @@ def _one(job):
     src, dst, preset, upscale = job
     im = cv2.imread(src, cv2.IMREAD_COLOR)
     rgb = im[..., ::-1].astype(np.float32) / 255
-    out = grade(rgb, PRESETS[preset])
+    p = PRESETS[preset]
+    out = grade(rgb, p)
     bgr = (out[..., ::-1] * 255 + 0.5).astype(np.uint8)
     if upscale and (bgr.shape[1], bgr.shape[0]) != upscale:
         bgr = cv2.resize(bgr, upscale, interpolation=cv2.INTER_CUBIC)
+    shp = p.get("sharpen", 0.0)
+    if shp > 0:
+        blur_s = cv2.GaussianBlur(bgr, (0, 0), 1.1)
+        bgr = cv2.addWeighted(bgr, 1.0 + shp, blur_s, -shp, 0)
     cv2.imwrite(dst, bgr, [cv2.IMWRITE_PNG_COMPRESSION, 1])
 
 

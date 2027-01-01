@@ -532,8 +532,13 @@ def build_beat(plan, i):
             straighten(a, t + 0.8)
             S.effect(t + 0.7, "sfx", name="boing", gain=0.4)
         elif verb == "jump":
+            px, py = a.value("root.x", t), a.value("root.y", t)
+            S.effect(t, "dust", pos=(px, py, 0.0), n=5, spread=1.4)
             J.jump(a, t, dx=d.get("dx", 0.0), dy=d.get("dy", 0.0), height=d.get("height"), scene=S)
+            S.effect(t + 0.42, "dust", pos=(px + d.get("dx", 0.0), py + d.get("dy", 0.0), 0.0), n=6, spread=1.6)
         elif verb == "hop":
+            px, py = a.value("root.x", t), a.value("root.y", t)
+            S.effect(t, "dust", pos=(px, py, 0.0), n=4, spread=1.1)
             J.hop(a, t, scene=S)
         elif verb == "pose":
             A.pose(a, t, d["pose"], face=d.get("face"))
@@ -544,16 +549,19 @@ def build_beat(plan, i):
             A.nod(a, t)
         elif verb == "shock":
             A.shock(a, t)
+            S.effect(t, "impact", pos=(a.value("root.x", t), a.value("root.y", t), 4.6), radius=1.2, n=5, frames=2)
             reactions.append((t, a))
         elif verb == "wave":
             A.wave(a, t, side=d.get("side", "r"), face=d.get("face", "happy"))
         elif verb == "slap":
             A.slap(a, t, side="l" if d.get("side") == "left" else "r")
             S.effect(t + 0.1, "sfx", name="punch_light", gain=0.8)
+            S.effect(t + 0.1, "impact", pos=(a.value("root.x", t), a.value("root.y", t), 3.1), radius=1.5, n=7, frames=2)
             reactions.append((t, a))
         elif verb == "kick":
             A.kick_obj(a, t, side="l" if d.get("side") == "left" else "r", face=d.get("face", "angry"), scene=S)
             S.effect(t + 0.16, "sfx", name="punch_light", gain=0.9)
+            S.effect(t + 0.16, "impact", pos=(a.value("root.x", t), a.value("root.y", t), 1.4), radius=1.5, n=7, frames=2)
             reactions.append((t + 0.16, a))
         elif verb in ("pull", "push", "tug"):
             A.tug(a, t, at(d.get("until", dur - 0.1)), face=d.get("face", "panic"), scene=S)
@@ -683,8 +691,12 @@ def build_beat(plan, i):
             U.ride(S, a, t, at(d["until"]) if "until" in d else dur, d["to"][0], d["to"][1])
             walkers.append((t, a))
         elif verb == "give":                         # {"to": "mia", "item": "cookie"}
-            U.give(a, actors[d["to"]], t, d.get("item", "cookie"),
+            tg_g = actors[d["to"]]
+            U.give(a, tg_g, t, d.get("item", "cookie"),
                    hold_to=at(d["until"]) if "until" in d else dur)
+            mx_g = (a.value("root.x", t) + tg_g.value("root.x", t)) / 2
+            my_g = (a.value("root.y", t) + tg_g.value("root.y", t)) / 2
+            S.effect(t + 0.25, "sparkle", pos=(mx_g, my_g, 3.4), n=3, area=0.7)
             busy.add(d["to"])
             reactions.append((t, a))
         elif verb == "bug":                          # {"to": 1 spots | 2 antennae | 3 wings, "dur"}
@@ -784,6 +796,20 @@ def build_beat(plan, i):
             SI.hold(a, 0.0, dur, kind="alive")
         else:
             U.alive_layer(a, 0.0, dur, deg=2.6)        # busy characters stay visibly alive between gestures
+        # Subtle eye-line glance toward companion when 2+ characters stand on stage (keeps faces camera-ward)
+        has_look = any(d.get("who") == name and d.get("do") in ("look", "point", "turn", "give", "hug", "high_five") for d in b.get("do", []))
+        if not has_look and len(actors) >= 2 and dur > 1.0:
+            others_ey = [o for onm, o in actors.items() if onm != name]
+            if others_ey:
+                tgt_ey = others_ey[0]
+                dx_ey = tgt_ey.value("root.x", 0.3) - a.value("root.x", 0.3)
+                dy_ey = tgt_ey.value("root.y", 0.3) - a.value("root.y", 0.3)
+                yaw_rad = math.radians(a.value("root.yaw", 0.3))
+                # Project companion onto character's local right axis
+                lat_ey = dx_ey * math.cos(yaw_rad) + dy_ey * math.sin(yaw_rad)
+                if abs(lat_ey) > 0.8:
+                    turn_deg = max(-14.0, min(14.0, -lat_ey * 3.0))
+                    A.look(a, 0.35, turn=turn_deg, nod=-2.0)
         # Natural 2-frame blinks every ~2.1 s (skipped near active face keys or sleep/fall poses)
         t_bl = 0.75 + (sum(ord(c) for c in name) % 5) * 0.18
         while t_bl < dur - 0.35:
@@ -951,6 +977,8 @@ def build_beat(plan, i):
                 C.dutch(c, t, deg=float(sh["dutch"]))
             if "shake" in sh:
                 C.shake(c, t, min(dur, t + float(sh["shake"])), amp=sh.get("shake_amp"))
+            elif sh.get("handheld"):
+                C.handheld(c, t, dur, roll=0.8, period=24, bob=0.008)
     else:
         _auto_shots(S, i, group, falls, walkers, reactions, dur)
     return S

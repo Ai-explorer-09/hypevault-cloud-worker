@@ -71,6 +71,22 @@ PROPS = {
     "map_pile":     dict(size=(3.0, 2.0, 0.4)),
     "pizza_box_open": dict(size=(2.4, 2.4, 2.6), hand=True),
     "finish_ribbon": dict(size=(8.4, 0.6, 4.8)),
+    # expanded hero props (#121-#430 stories)
+    "gold_coin":    dict(size=(0.8, 0.2, 0.8), hand=True),
+    "balloon":      dict(size=(1.1, 1.1, 2.6), hand=True),
+    "lantern":      dict(size=(0.8, 0.8, 1.4), hand=True),
+    "umbrella":     dict(size=(2.6, 2.6, 3.0), hand=True, grip=(0.0, 0.15, -1.2)),
+    "trophy":       dict(size=(0.9, 0.9, 1.2), hand=True),
+    "magic_book":   dict(size=(1.1, 1.4, 0.3), hand=True),
+    "samosa":       dict(size=(0.7, 0.7, 0.45), hand=True),
+    "laddu":        dict(size=(0.55, 0.55, 0.55), hand=True),
+    "teapot":       dict(size=(1.1, 0.8, 0.9), hand=True),
+    "kite":         dict(size=(1.6, 0.15, 2.2), hand=True),
+    "alarm_clock":  dict(size=(1.8, 1.0, 2.1)),
+    "dragon_egg":   dict(size=(1.6, 1.6, 2.2)),
+    "bucket":       dict(size=(1.5, 1.5, 1.7)),
+    "mirror":       dict(size=(2.6, 0.6, 5.2)),
+    "piggy_bank":   dict(size=(2.2, 1.5, 1.6)),
 }
 HAND = {k for k, v in PROPS.items() if v.get("hand")}
 

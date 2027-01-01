@@ -56,6 +56,8 @@ VALID_PROPS = (
     "soccer_ball", "homework", "tray", "bike", "mud", "puddle", "microphone",
     "swing_set", "sandbox", "finish_ribbon", "mug", "soda", "knife", "marker",
     "ticket", "lamp", "lamp_broken", "mailbag", "console", "cereal_bowl", "plates_broken",
+    "gold_coin", "balloon", "lantern", "umbrella", "trophy", "magic_book", "samosa",
+    "laddu", "teapot", "kite", "alarm_clock", "dragon_egg", "bucket", "mirror", "piggy_bank",
 )
 
 VALID_DO = (
@@ -74,6 +76,8 @@ HAND_PROPS = (
     "camera", "controller", "cookie", "homework", "knife", "mailbag", "map_paper",
     "marker", "mug", "oven_mitt", "phone", "pizza_box", "pizza_box_open",
     "pizza_slice", "pool_noodle", "remote", "soda", "ticket", "toothbrush", "tray",
+    "gold_coin", "balloon", "lantern", "umbrella", "trophy", "magic_book", "samosa",
+    "laddu", "teapot", "kite",
 )
 
 VALID_FACES = (
@@ -116,6 +120,13 @@ def load_pdf_script(script_id: int) -> dict[str, Any]:
     raise KeyError(f"Script ID {script_id} not found in {PDF_SCRIPTS_PATH}")
 
 
+_OUTDOOR_SETS = {
+    "sunny_town", "school_front", "driveway", "playground", "golden_farm", "ocean_island", "vault_plaza",
+}
+_NIGHT_RE = re.compile(r"\b(night|midnight|moon|moonlight|stars|dark|ghost|lantern|shadow|evening)\b", re.I)
+_DUSK_RE = re.compile(r"\b(sunset|sundown|dusk|orange sky|twilight)\b", re.I)
+
+
 def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, aerial_count: list[int]) -> dict[str, Any]:
     words = str(b.get("text", "")).strip().split()
     if len(words) > 14:
@@ -127,15 +138,32 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
     if s_name not in VALID_SETS:
         s_name = "sunny_town"
 
-    look = b.get("look")
+    look = str(b.get("look") or "").strip().lower() or None
     if look == "aerial":
         # Strictly prevent back-to-back aerials or too many repetitive aerial town overviews
         if aerial_count[0] >= 3 or (idx > 0 and idx % 2 == 1 and aerial_count[0] > 0) or (prev_set == s_name):
             look = None
         else:
             aerial_count[0] += 1
+    elif look in ("dusk", "night"):
+        if s_name not in _OUTDOOR_SETS:
+            look = "hall_night" if (look == "night" and s_name in ("school_hall", "cafeteria")) else None
+    elif look == "hall_night":
+        if s_name not in ("school_hall", "cafeteria"):
+            look = "night" if s_name in _OUTDOOR_SETS else None
+    elif look == "room":
+        if s_name != "bedroom":
+            look = None
     else:
         look = None
+
+    if look is None and s_name in _OUTDOOR_SETS:
+        if _DUSK_RE.search(text):
+            look = "dusk"
+        elif _NIGHT_RE.search(text):
+            look = "night"
+    elif look is None and s_name in ("school_hall", "cafeteria") and _NIGHT_RE.search(text):
+        look = "hall_night"
 
     raw_place = b.get("place") or {"hero": [-2.5, 0.5, -15], "other": [3.5, 0.5, 15]}
     place: dict[str, list[float]] = {}
@@ -250,6 +278,8 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
         ]
     if idx <= 5 and len(raw_shots) < 2:
         raw_shots.append({"on": actor_names[-1], "size": "close", "height": "chest", "az": 28, "move": "push", "at": "w4"})
+    emo_raw = str(b.get("emotion", "")).lower()
+    is_climax = bool(b.get("music_drop")) or emo_raw in ("panic", "shock", "hook") or idx == int(total * 0.78)
     for si, sh in enumerate(raw_shots[:4]):
         if not isinstance(sh, dict):
             continue
@@ -277,12 +307,36 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
             "move": sh.get("move", "whip" if (idx % 4 == 2 and si == 0) else ("push" if si % 2 == 0 else "orbit")),
             "at": 0 if si == 0 else sh.get("at", f"w{min(6, si * 3)}"),
         }
+        if idx == 0 and si == 0:
+            entry_sh["amount"] = max(0.36, float(sh.get("amount", 0.36)))
+        elif sh.get("amount") is not None:
+            entry_sh["amount"] = float(sh["amount"])
         if sh.get("follow"):
             entry_sh["follow"] = True
         if sh.get("kick"):
             entry_sh["kick"] = sh["kick"]
         if sh.get("punch"):
             entry_sh["punch"] = sh["punch"]
+        elif is_climax and si == 0 and "kick" not in entry_sh:
+            entry_sh["punch"] = "w2"
+        if sh.get("dutch") is not None:
+            entry_sh["dutch"] = max(-8.0, min(8.0, float(sh["dutch"])))
+        elif emo_raw in ("panic", "shock") and si == 0 and idx % 2 == 1:
+            entry_sh["dutch"] = 5.0 if (idx % 4 == 1) else -5.0
+        if sh.get("shake") is not None:
+            entry_sh["shake"] = max(0.15, min(0.7, float(sh["shake"])))
+            entry_sh["shake_amp"] = float(sh.get("shake_amp", 0.009))
+        elif idx == 0 and si == 0:
+            entry_sh["shake"] = 0.32
+            entry_sh["shake_amp"] = 0.008
+        if sz == "close" and "shake" not in entry_sh and "dutch" not in entry_sh:
+            entry_sh["handheld"] = True
+        if sh.get("type") in ("whip", "ots"):
+            entry_sh["type"] = sh["type"]
+            if sh["type"] == "ots" and sh.get("over") in place and sh.get("over") != on:
+                entry_sh["over"] = sh["over"]
+            elif sh["type"] == "ots":
+                entry_sh.pop("type", None)
         shots.append(entry_sh)
 
     # Ensure at least 2 close/front shots per beat so no single shot exceeds 3.0s
@@ -294,6 +348,7 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
             "az": -18.0 if shots[0].get("az", 0) >= 0 else 18.0,
             "world_az": False,
             "move": "pull",
+            "handheld": True,
             "at": 1.6,
         })
 
@@ -321,6 +376,8 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
                     "at": 1.2,
                 })
 
+    _crowd_sets = ("sunny_town", "school_front", "playground", "ocean_island", "golden_farm", "vault_plaza")
+    default_life = [18, 12] if s_name in _crowd_sets else ([4, 2] if s_name in ("school_hall", "cafeteria", "driveway") else [0, 0])
     out: dict[str, Any] = {
         "text": text,
         "hi": hi,
@@ -330,8 +387,8 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
         "place": place,
         "do": do_list,
         "shots": shots,
-        "life": b.get("life", [8, 8] if s_name in ("sunny_town", "school_front", "playground", "ocean_island", "golden_farm") else [0, 2]),
-        "sfx": b.get("sfx", [["whoosh", "w0", 0.55]] if idx == 0 else []),
+        "life": b.get("life", default_life),
+        "sfx": b.get("sfx", [["whoosh", "w0", 0.65], ["boing", "w4", 0.55]] if idx == 0 else []),
     }
     if look:
         out["look"] = look
@@ -395,13 +452,13 @@ def _call_gemini_json(client, types, prompt_text: str, script_id: int) -> dict[s
 
 
 def direct_pdf_script(script_id: int) -> dict[str, Any]:
-    """Convert an exact PDF script (1..120) via Gemini into a 10/10 Bounce 3D production story dict."""
+    """Convert an exact PDF script from pdf_scripts_40.json via Gemini into a 10/10 Bounce 3D production story dict."""
     from google import genai
     from google.genai import types
 
     entry = load_pdf_script(script_id)
     api_key = _resolve_gemini_key()
-    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=120_000))
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=50_000))
 
     rules_file = ROOT.parent / "telegram_creative_rules.txt"
     extra_rules = ""
@@ -434,9 +491,9 @@ STRICT RULES:
 3. Each beat's 'hi' MUST be natural, fluent conversational spoken Hindi (never broken mixed words like 'रोblox' — use 'रोब्लॉक्स' or 'Roblox').
 4. FIRST 10-20 SECONDS (beats 0-4) MUST hook instantly: 0-2s starts on the rule + shocking visual action at 'at':'w0', rapid cuts (2-3 camera angles per beat), mix 'whip', 'push', 'pull', 'orbit' and close-ups/high/ground angles!
 5. Vary facial expressions across EVERY scene using at least 6 distinct faces from ('shock', 'scream', 'angry', 'sus', 'smug', 'grin', 'worried', 'dizzy', 'joy', 'sad').
-6. ZERO repetitive backgrounds or repeated aerial shots: rotate sets thoughtfully from {VALID_SETS}. Max 2 spaced beats with "look": "aerial", never back-to-back.
-7. PHYSICAL ACTION SYNCHRONISATION: If a sentence uses a verb (run, jump, fall, hold, give, hug, sit, kick, pull, push, high_five, wave, hop, eat, ride), put matching 'do' action from {VALID_DO} with props from {VALID_PROPS} where appropriate.
-8. Set "music_drop": true ONLY on the 1 beat right before the ~78% twist beat.
+6. ZERO repetitive backgrounds or repeated aerial shots: rotate sets thoughtfully from {VALID_SETS}. Max 2 spaced beats with "look": "aerial", never back-to-back. Use "look": "dusk" / "night" / "hall_night" on suspense/night beats for atmospheric variety.
+7. PHYSICAL ACTION SYNCHRONISATION: If a sentence uses a verb (run, jump, fall, hold, give, hug, sit, kick, pull, push, high_five, wave, hop, eat, ride), put matching 'do' action from {VALID_DO} with signature props from {VALID_PROPS} / {HAND_PROPS} where appropriate.
+8. Set "music_drop": true ONLY on the 1 beat right before the ~78% twist beat. Also include optional "highlight_red" (4-8 danger/shock words from your script) and "highlight_yellow" (5-10 twist/rule/name words from your script).
 9. Clean click-worthy titles ONLY (no "(Script Progress ...)" text, no mixed "रोblox" typos!).
 
 PDF SCRIPT #{entry['id']}: "{entry['title']}"
@@ -472,17 +529,17 @@ Return pure JSON matching:
 
     raw = _call_gemini_json(client, types, system_prompt, script_id)
 
-    # Guarantee >= 385 spoken EN words and balanced 300-365 HI words so neither version stretches slowly
-    for _pass in range(3):
+    # Guarantee >= 340 spoken EN words and balanced 280-385 HI words (~95-115s at 1.0x speed)
+    for _pass in range(2):
         beats_chk = raw.get("beats") or []
         en_wc = sum(len(str(b.get("text", "")).split()) for b in beats_chk)
         hi_wc = sum(len(str(b.get("hi", "")).split()) for b in beats_chk)
-        if en_wc >= 385 and 295 <= hi_wc <= 375 and len(beats_chk) >= 32:
+        if en_wc >= 340 and 275 <= hi_wc <= 390 and len(beats_chk) >= 28:
             break
-        print(f"[pdf_director] Adjusting pace/word count (en={en_wc}, hi={hi_wc}, beats={len(beats_chk)})...")
+        print(f"[pdf_director] Adjusting pace/word count (en={en_wc}, hi={hi_wc}, beats={len(beats_chk)})...", flush=True)
         expand_prompt = f"""Your previous JSON for PDF script #{entry['id']} ("{entry['title']}") had {en_wc} English words and {hi_wc} Hindi words across {len(beats_chk)} beats.
 Keep ALL exact story events, planted clue, twist, and ending from the PDF script.
-TARGET: 34-38 beats, 390-430 English words (<= 14 words per beat), and STRICTLY 310-355 punchy conversational Hindi words (so both English and Hindi finish smoothly in ~95-115 seconds at 1.0x speed).
+TARGET: 34-38 beats, 360-420 English words (<= 14 words per beat), and STRICTLY 300-355 punchy conversational Hindi words (so both English and Hindi finish smoothly in ~95-115 seconds at 1.0x speed).
 Return the complete updated JSON in the exact same schema.
 
 ORIGINAL PDF SCRIPT:
@@ -496,10 +553,10 @@ PREVIOUS JSON TO ADJUST:
                 if not expanded.get(meta_k) and raw.get(meta_k):
                     expanded[meta_k] = raw[meta_k]
             new_en_wc = sum(len(str(b.get("text", "")).split()) for b in (expanded.get("beats") or []))
-            if new_en_wc >= min(385, en_wc):
+            if new_en_wc > en_wc or (new_en_wc >= 340 and len(expanded.get("beats") or []) >= 28):
                 raw = expanded
         except Exception as exc:
-            print(f"[pdf_director] Adjustment pass {_pass + 1} failed ({exc}); keeping current beats.")
+            print(f"[pdf_director] Adjustment pass {_pass + 1} failed ({exc}); keeping current beats.", flush=True)
             break
 
     # Normalize cast avatars AND strictly rotate lead hero so consecutive videos never look identical
@@ -557,6 +614,8 @@ PREVIOUS JSON TO ADJUST:
         cleaned.append(cb)
 
     slug = re.sub(r"[^a-z0-9_]", "_", raw.get("slug") or f"pdf_{entry['id']:02d}_{entry['title'].lower()}").strip("_")[:36]
+    hl_red = [str(w).strip().lower() for w in (raw.get("highlight_red") or []) if str(w).strip()]
+    hl_yellow = [str(w).strip().lower() for w in (raw.get("highlight_yellow") or []) if str(w).strip()]
     return {
         "pdf_script_id": int(entry["id"]),
         "slug": slug,
@@ -566,5 +625,7 @@ PREVIOUS JSON TO ADJUST:
         "hi_description": sanitize_title(str(raw.get("hi_description") or entry["title"]), entry["title"], "hi"),
         "tags": list(raw.get("tags") or ["shorts", "roblox", "storytime", "hypevault"]),
         "cast": cast,
+        "highlight_red": hl_red[:16],
+        "highlight_yellow": hl_yellow[:20],
         "beats": cleaned,
     }

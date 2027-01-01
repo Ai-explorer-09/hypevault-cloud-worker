@@ -1,7 +1,7 @@
 """
 Private State & Script Queue Sync on Google Drive (`HypeVault_Cloud_Queue/_private_state`).
 Allows a public GitHub Actions worker repo (with UNLIMITED $0 free minutes!) to run
-the entire automation while keeping all 120 story scripts, publish state, Telegram history,
+the entire automation while keeping all story scripts, publish state, Telegram history,
 and view logs 100% PRIVATE inside your own Google Drive.
 """
 
@@ -55,12 +55,13 @@ def _list_remote_files(drive: Any, folder_id: str) -> dict[str, str]:
     return {f["name"]: f["id"] for f in res.get("files", [])}
 
 
-def pull_private_state() -> list[str]:
+def pull_private_state(only_files: list[str] | None = None) -> list[str]:
     drive = get_drive_service(allow_interactive=False)
     folder_id = _ensure_private_folder(drive)
     remote = _list_remote_files(drive, folder_id)
+    targets = only_files or SYNC_FILES
     pulled: list[str] = []
-    for fname in SYNC_FILES:
+    for fname in targets:
         fid = remote.get(fname)
         if not fid:
             continue
@@ -71,7 +72,20 @@ def pull_private_state() -> list[str]:
         done = False
         while not done:
             _, done = downloader.next_chunk()
-        dest.write_bytes(buf.getvalue())
+        raw_bytes = buf.getvalue()
+        if fname == "pdf_scripts_40.json" and dest.exists():
+            try:
+                local_n = len(json.loads(dest.read_text(encoding="utf-8")).get("scripts", []))
+                remote_n = len(json.loads(raw_bytes.decode("utf-8")).get("scripts", []))
+                if local_n > remote_n:
+                    print(
+                        f"[drive-state] Keeping local {fname} ({local_n} scripts > Drive {remote_n}); run push --files {fname} to upload.",
+                        flush=True,
+                    )
+                    continue
+            except Exception:
+                pass
+        dest.write_bytes(raw_bytes)
         pulled.append(fname)
     # Keep engine copy of pdf_scripts_40.json in sync
     src_scripts = ROOT / "pdf_scripts_40.json"
@@ -82,10 +96,11 @@ def pull_private_state() -> list[str]:
     return pulled
 
 
-def push_private_state() -> list[str]:
+def push_private_state(only_files: list[str] | None = None) -> list[str]:
     drive = get_drive_service(allow_interactive=False)
     folder_id = _ensure_private_folder(drive)
     remote = _list_remote_files(drive, folder_id)
+    targets = only_files or SYNC_FILES
     pushed: list[str] = []
     # Prefer newer engine pdf_scripts_40.json if modified locally
     src_scripts = ROOT / "pdf_scripts_40.json"
@@ -93,7 +108,7 @@ def push_private_state() -> list[str]:
     if eng_scripts.exists() and src_scripts.exists():
         if eng_scripts.stat().st_mtime > src_scripts.stat().st_mtime:
             src_scripts.write_bytes(eng_scripts.read_bytes())
-    for fname in SYNC_FILES:
+    for fname in targets:
         local = ROOT / fname
         if not local.exists():
             continue
@@ -116,11 +131,12 @@ def push_private_state() -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Sync private HypeVault scripts & state with Google Drive")
     ap.add_argument("action", choices=["pull", "push"])
+    ap.add_argument("--files", nargs="*", default=None, help="Optional subset of SYNC_FILES to sync")
     args = ap.parse_args()
     if args.action == "pull":
-        pull_private_state()
+        pull_private_state(args.files)
     else:
-        push_private_state()
+        push_private_state(args.files)
     return 0
 
 

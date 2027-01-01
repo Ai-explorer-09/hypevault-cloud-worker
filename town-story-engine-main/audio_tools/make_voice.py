@@ -66,13 +66,13 @@ SPEAKER_VOICES_HI = {
     "villain": ("hi-IN-MadhurNeural", 0.0, -6),
 }
 EMOTION_MOD = {
-    "hook": (0.0, 1, 0.12),
-    "excited": (0.0, 2, 0.12),
-    "shock": (0.0, 2, 0.14),
-    "panic": (0.0, 2, 0.11),
-    "whisper": (0.0, -1, 0.18),
-    "sad": (0.0, -1, 0.18),
-    "question": (0.0, 1, 0.16),
+    "hook": (0.0, 2, 0.10),
+    "excited": (0.0, 3, 0.11),
+    "shock": (0.0, 3, 0.13),
+    "panic": (0.0, 4, 0.10),
+    "whisper": (0.0, -3, 0.18),
+    "sad": (0.0, -3, 0.18),
+    "question": (0.0, 2, 0.15),
     "normal": (0.0, 0, 0.12),
 }
 
@@ -108,13 +108,16 @@ def edge(text, voice, speed, out_dir, segments=None):
         voice = "hi-IN-MadhurNeural"
 
     def _run_edge_save(txt, use_voice, rate_s, pitch_s, dst):
+        async def _save():
+            kw = {"rate": rate_s}
+            if pitch_s:
+                kw["pitch"] = pitch_s
+            await asyncio.wait_for(edge_tts.Communicate(txt, use_voice, **kw).save(dst), timeout=25.0)
+
         last_err = None
         for attempt in range(3):
             try:
-                kw = {"rate": rate_s}
-                if pitch_s:
-                    kw["pitch"] = pitch_s
-                asyncio.run(edge_tts.Communicate(txt, use_voice, **kw).save(dst))
+                asyncio.run(_save())
                 if os.path.exists(dst) and os.path.getsize(dst) >= 500:
                     return
                 last_err = RuntimeError("empty audio chunk")

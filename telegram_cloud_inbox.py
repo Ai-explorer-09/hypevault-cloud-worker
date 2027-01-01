@@ -184,7 +184,7 @@ def _handle_text_message(
     low = msg_text.strip().lower()
     q_state = _load_json(QUEUE_STATE_PATH, {"next_hi_id": 1, "next_en_id": 2, "completed": []})
     fb = _load_json(FEEDBACK_PATH, {"messages": [], "views_log": [], "creative_rules": []})
-    scripts_data = _load_json(SCRIPTS_PATH, {"count": 120, "scripts": []})
+    scripts_data = _load_json(SCRIPTS_PATH, {"count": 0, "scripts": []})
     total_scripts = len(scripts_data.get("scripts", []))
 
     if low in ("/help", "help"):

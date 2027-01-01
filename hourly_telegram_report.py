@@ -149,7 +149,7 @@ def build_report(
     scripts_list = scripts_data.get("scripts", [])
     titles: dict[int, str] = {int(s["id"]): str(s["title"]) for s in scripts_list}
     total_scripts = len(scripts_list)
-    max_id = max(titles.keys()) if titles else 120
+    max_id = max(titles.keys()) if titles else 0
 
     state = _load_json(STATE_PATH, {"next_hi_id": 1, "next_en_id": 2, "completed": []})
     next_hi_id = int(state.get("next_hi_id", 1))
@@ -244,7 +244,7 @@ def build_report(
     if upcoming:
         lines.extend(upcoming)
     else:
-        lines.append("- All 120 scripts finished!")
+        lines.append(f"- All {total_scripts} scripts finished!")
 
     done_count = len(completed)
     left_count = max(0, total_scripts - done_count)

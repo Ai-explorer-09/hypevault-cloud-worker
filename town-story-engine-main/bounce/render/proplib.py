@@ -607,12 +607,111 @@ def finish_ribbon(k):
         k.box((0.45, 0.22, 0.45), (x * 1.1, 0.02, 4.3), "#111827" if x % 2 else "#ffffff", rough=0.6, bevel=0.0)
 
 
+def gold_coin(k):
+    k.cyl(0.4, 0.14, (0, 0, 0.42), "#facc15", rot=(90, 0, 0), sides=24, rough=0.2, emit=0.35)
+    k.cyl(0.28, 0.17, (0, 0, 0.42), "#f59e0b", rot=(90, 0, 0), sides=24, rough=0.25)
+
+
+def balloon(k):
+    k.cyl(0.025, 1.35, (0, 0, 0.68), "#e5e7eb", sides=10, bevel=0.0)
+    k.sphere(0.55, (0, 0, 1.85), "#ef4444", scale=(0.95, 0.95, 1.15), rough=0.2)
+    k.sphere(0.14, (0.18, 0.32, 2.08), "#fca5a5", rough=0.15, emit=0.3)
+
+
+def lantern(k):
+    k.box((0.72, 0.72, 0.16), (0, 0, 0.08), "#374151", rough=0.45)
+    k.cyl(0.28, 0.75, (0, 0, 0.54), "#fef08a", rough=0.2, emit=1.8, sides=16)
+    k.box((0.76, 0.76, 0.16), (0, 0, 0.98), "#374151", rough=0.45)
+    k.cyl(0.22, 0.25, (0, 0, 1.18), "#d97706", r2=0.06, sides=12)
+
+
+def umbrella(k):
+    k.cyl(0.06, 2.5, (0, 0, 1.25), "#78350f", sides=12)
+    k.torus(0.18, 0.055, (0.16, 0, 0.12), "#78350f", rot=(90, 0, 0))
+    k.cyl(1.3, 0.65, (0, 0, 2.55), "#ef4444", r2=0.1, sides=12, rough=0.4)
+    k.cyl(1.26, 0.66, (0, 0, 2.54), "#facc15", r2=0.1, sides=6, rough=0.4)
+
+
+def trophy(k):
+    k.box((0.56, 0.56, 0.22), (0, 0, 0.11), "#78350f", rough=0.5)
+    k.cyl(0.12, 0.32, (0, 0, 0.38), "#facc15", sides=16, rough=0.2)
+    k.cyl(0.2, 0.55, (0, 0, 0.8), "#fbbf24", r2=0.42, sides=20, rough=0.2, emit=0.25)
+    for sx in (-1, 1):
+        k.torus(0.16, 0.045, (sx * 0.36, 0, 0.86), "#facc15", rot=(90, 0, 0))
+
+
+def magic_book(k):
+    k.box((0.95, 1.25, 0.22), (0, 0, 0.11), "#4338ca", rough=0.45, bevel=0.04)
+    k.box((0.86, 1.15, 0.16), (0.04, 0, 0.11), "#fef3c7", rough=0.85, bevel=0.01)
+    k.box((0.4, 0.4, 0.05), (0, 0, 0.23), "#facc15", rough=0.2, emit=0.6)
+
+
+def samosa(k):
+    k.cyl(0.42, 0.42, (0, 0, 0.21), "#d97706", r2=0.05, sides=3, rough=0.75, bevel=0.05)
+
+
+def laddu(k):
+    k.sphere(0.28, (0, 0, 0.28), "#f59e0b", rough=0.75)
+    k.sphere(0.18, (0.06, 0.05, 0.32), "#fbbf24", rough=0.7)
+
+
+def teapot(k):
+    k.cyl(0.38, 0.58, (0, 0, 0.3), "#38bdf8", sides=20, rough=0.25)
+    k.cyl(0.28, 0.12, (0, 0, 0.62), "#e0f2fe", r2=0.1, sides=18)
+    k.cyl(0.08, 0.42, (0.4, 0, 0.4), "#38bdf8", rot=(0, 52, 0), sides=12)
+    k.torus(0.18, 0.05, (-0.4, 0, 0.34), "#0284c7", rot=(90, 0, 0))
+
+
+def kite(k):
+    k.box((1.35, 0.08, 1.35), (0, 0, 1.15), "#ec4899", rot=(0, 45, 0), rough=0.45, bevel=0.02)
+    k.box((1.05, 0.1, 1.05), (0, 0, 1.15), "#facc15", rot=(0, 45, 0), rough=0.45, bevel=0.01)
+    for t in range(4):
+        k.box((0.22, 0.06, 0.16), (0.08 * (1 if t % 2 else -1), 0, 0.2 + t * 0.15), "#38bdf8", rot=(0, 20 * (-1 if t % 2 else 1), 0))
+
+
+def alarm_clock(k):
+    k.cyl(0.75, 0.55, (0, 0, 0.9), "#dc2626", rot=(90, 0, 0), sides=24, rough=0.3)
+    k.cyl(0.62, 0.6, (0, 0.04, 0.9), "#f8fafc", rot=(90, 0, 0), sides=24, rough=0.3)
+    for sx in (-1, 1):
+        k.sphere(0.28, (sx * 0.58, 0, 1.68), "#facc15", rough=0.25)
+    k.box((0.1, 0.08, 0.42), (0, 0.34, 1.02), "#111827")
+    k.box((0.32, 0.08, 0.08), (0.14, 0.34, 0.9), "#111827")
+
+
+def dragon_egg(k):
+    k.sphere(0.72, (0, 0, 1.0), "#059669", scale=(0.88, 0.88, 1.32), rough=0.35)
+    for z, r in ((0.6, 0.66), (1.0, 0.72), (1.45, 0.55)):
+        k.torus(r, 0.07, (0, 0, z), "#facc15", rough=0.25, emit=0.45)
+
+
+def bucket(k):
+    k.cyl(0.62, 1.35, (0, 0, 0.68), "#94a3b8", r2=0.75, sides=20, rough=0.4)
+    k.cyl(0.68, 0.08, (0, 0, 1.28), "#bae6fd", sides=20, rough=0.1, emit=1.1)
+
+
+def mirror(k):
+    k.box((2.4, 0.35, 5.0), (0, 0, 2.55), "#d97706", rough=0.35, bevel=0.1)
+    k.box((2.0, 0.38, 4.4), (0, 0.02, 2.65), "#bae6fd", rough=0.05, emit=0.35, bevel=0.02)
+    k.box((2.8, 0.9, 0.25), (0, 0, 0.12), "#92400e", rough=0.6)
+
+
+def piggy_bank(k):
+    k.box((1.9, 1.3, 1.2), (0, 0, 0.75), "#f472b6", rough=0.35, bevel=0.22)
+    k.cyl(0.32, 0.25, (1.0, 0, 0.7), "#ec4899", rot=(0, 90, 0), sides=16)
+    k.box((0.5, 0.12, 0.08), (0, 0, 1.36), "#111827")
+    for sx in (-0.55, 0.55):
+        for sy in (-0.38, 0.38):
+            k.cyl(0.18, 0.35, (sx, sy, 0.18), "#db2777")
+
+
 BUILDERS = {name: fn for name, fn in globals().items() if callable(fn) and name in (
     "controller mug knife soda toothbrush ticket remote remote_floor cookie pizza_slice homework homework_desk lamp "
     "lamp_broken mud cookie_jar plates_broken plate_stack tray pizza_box nest night_light console skateboard bike "
     "swing_set bleachers stairs marker pool_noodle oven_mitt mailbag microphone soccer_ball cereal_bowl wedding_arch "
     "rocking_chair shelf_photo sandbox slide jungle_gym exam_bed medical_cabinet maze_door maze_slab door_leaf "
-    "statue_broken puddle fallen_slab map_paper map_stack map_pile pizza_box_open finish_ribbon").split()}
+    "statue_broken puddle fallen_slab map_paper map_stack map_pile pizza_box_open finish_ribbon "
+    "gold_coin balloon lantern umbrella trophy magic_book samosa laddu teapot kite alarm_clock dragon_egg "
+    "bucket mirror piggy_bank").split()}
 
 
 def build(name, parent=None):

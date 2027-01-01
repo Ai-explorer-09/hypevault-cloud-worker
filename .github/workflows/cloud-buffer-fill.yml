@@ -19,7 +19,7 @@ jobs:
   stage:
     if: vars.ENABLE_AUTO_PUBLISH == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     outputs:
       needed: ${{ steps.prep.outputs.needed }}
       clip_name: ${{ steps.prep.outputs.clip_name }}
@@ -68,7 +68,7 @@ jobs:
     needs: stage
     if: needs.stage.outputs.needed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: true
       max-parallel: 6
@@ -105,7 +105,7 @@ jobs:
           cp -r staged_bundle/clip/* "$DEST/"
           xvfb-run -a python -u town-story-engine-main/bounce/tools/story_render.py "$DEST" \
             --shard "${{ matrix.shard }}/6" --only-render \
-            --res 540x960 --samples 1 --quality crisp --fps 30 --jobs 1
+            --res 720x1280 --samples 2 --quality final --fps 30 --jobs 1
           mkdir -p shard_out
           mv "$DEST/segs" shard_out/segs
 

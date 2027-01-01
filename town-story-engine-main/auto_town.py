@@ -1134,6 +1134,26 @@ def _auto_heal_plan(plan: dict) -> None:
         hx, hy = float(place[hero][0]), float(place[hero][1])
         do_list = b.setdefault("do", [])
 
+        # Guarantee strong opening-second movement on beat 0 so shot_check HOOK rule always passes
+        if idx == 0:
+            has_early_move = any(
+                isinstance(d_it, dict)
+                and str(d_it.get("do", "")).lower() in ("run", "walk", "jump", "fly", "fall", "drop", "pop", "ride")
+                and str(d_it.get("at", "w0")) in ("w0", "w1", "0", "0.0")
+                for d_it in do_list
+            )
+            if not has_early_move:
+                hy_start = min(hy, 1.0)
+                place[hero] = [hx, hy_start, 0.0]
+                hy = hy_start
+                do_list.insert(0, {
+                    "who": hero,
+                    "do": "run",
+                    "to": [round(hx, 2), round(min(4.2, hy + 3.0), 2)],
+                    "face": "shock",
+                    "at": "w0",
+                })
+
         # Normalize existing walk/run/ride targets so actors never collide or turn >50 deg away from camera
         for d_item in do_list:
             if not isinstance(d_item, dict):
@@ -1409,7 +1429,12 @@ def _stage_clip(clip_name: str, story: dict) -> Path:
         b_copy = {k: v for k, v in b.items() if k not in ("hi", "speaker", "emotion", "music_drop")}
         en_beats.append(b_copy)
 
-    plan = {"cast": story["cast"], "beats": en_beats}
+    plan = {
+        "cast": story["cast"],
+        "highlight_red": story.get("highlight_red", []),
+        "highlight_yellow": story.get("highlight_yellow", []),
+        "beats": en_beats,
+    }
     _auto_heal_plan(plan)
     (clip_dir / "script.txt").write_text(" ".join(b["text"] for b in en_beats), encoding="utf8")
     (clip_dir / "voice_segments.json").write_text(
@@ -1629,7 +1654,7 @@ def main() -> int:
     ap.add_argument("--quality", choices=["preview", "final"], default="final")
     ap.add_argument("--target", type=float, default=95.0)
     ap.add_argument("--fps", type=int, default=30)
-    ap.add_argument("--script-id", type=int, default=None, help="1..120 exact script ID from pdf_scripts_40.json")
+    ap.add_argument("--script-id", type=int, default=None, help="Exact script ID from pdf_scripts_40.json")
     ap.add_argument("--ultra", action="store_true", help="Native 1080x1920 EEVEE shadows + raytracing + DOF")
     ap.add_argument("--prepare-only", action="store_true", help="Stage plan, voice/dub, and checks only (skip Blender render)")
     args = ap.parse_args()

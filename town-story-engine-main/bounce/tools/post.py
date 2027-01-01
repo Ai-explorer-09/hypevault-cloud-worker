@@ -417,11 +417,13 @@ def write_ass(caps, ass_path, is_hi=False):
         esc = _ass_esc(text)
         if style == "word_red" or meta.get("color") == "red":
             col = "&H004444FF&"      # BGR vivid red
+            pop = "{\\an5\\pos(540,1306)\\c%s\\fscx86\\fscy86\\t(0,65,\\fscx118\\fscy118)\\t(65,135,\\fscx106\\fscy106)}" % col
         elif style == "word_yellow" or meta.get("color") == "yellow":
             col = "&H0015CCFA&"      # BGR bright yellow-gold
+            pop = "{\\an5\\pos(540,1306)\\c%s\\fscx86\\fscy86\\t(0,65,\\fscx116\\fscy116)\\t(65,135,\\fscx105\\fscy105)}" % col
         else:
             col = "&H00FFFFFF&"      # pure white
-        pop = "{\\an5\\pos(540,1306)\\c%s\\fscx84\\fscy84\\t(0,65,\\fscx112\\fscy112)\\t(65,135,\\fscx100\\fscy100)}" % col
+            pop = "{\\an5\\pos(540,1306)\\c%s\\fscx84\\fscy84\\t(0,65,\\fscx112\\fscy112)\\t(65,135,\\fscx100\\fscy100)}" % col
         lines.append("Dialogue: 0,%s,%s,Word,,0,0,0,,%s%s" % (_ass_time(t0), _ass_time(t1), pop, esc))
     with open(ass_path, "w", encoding="utf-8-sig") as fh:
         fh.write("\n".join(lines) + "\n")

@@ -263,6 +263,12 @@ if os.path.exists(drops_p):
             scene_env[i0 + fade_dn : i1] = 0.0
             if fade_up > 0:
                 scene_env[i1 : i1 + fade_up] *= np.linspace(0.0, 1.0, fade_up)
+            # Subtle bass-drop thud when the twist hits at i1
+            hit = tone(62.0, 0.28, 0.004, (1.0, 0.35, 0.1)) * 0.45 * K
+            mh = min(len(hit), n - i1)
+            if mh > 0:
+                sfx[i1 : i1 + mh, 0] += hit[:mh]
+                sfx[i1 : i1 + mh, 1] += hit[:mh]
 
 music_gain = 10.0 ** ((vr - (music_db - 4.0) - rms_db(music)) / 20.0)
 music *= music_gain * duck * scene_env[:, None]

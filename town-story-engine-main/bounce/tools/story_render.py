@@ -151,7 +151,7 @@ if not args.only_post:
             bcmd = [
                 proj_settings.blender_exe(), "-b", "--python",
                 os.path.join(B, "render", "blender_batch.py"), "--",
-                manifest_path, "--res", args.res, "--samples", str(args.samples), "--blur", "0.0", "--dof", "0",
+                manifest_path, "--res", args.res, "--samples", str(args.samples), "--blur", "0.25", "--dof", "0",
             ]
             if args.quality:
                 bcmd += ["--quality", args.quality]
@@ -247,13 +247,25 @@ RED_WORDS = {
     "exploded", "explosion", "trapped", "attack", "panic", "scream", "screamed", "fell", "dropped", "tripped",
     "crushed", "danger", "warning", "dead", "never", "locked", "zero", "smashed", "boom", "impossible",
     "sticky", "muddy", "cheated", "busted", "arrested", "splat", "flipped", "sank", "stuck", "forbidden",
+    "fire", "burning", "cursed", "banned", "vanished", "vanish", "disappeared", "crime", "punishment", "stolen",
+    "monster", "shark", "volcano", "lava", "flood", "earthquake", "screaming", "terrified", "broke", "broken",
 }
 YELLOW_WORDS = {
     "sam", "eleven", "grandma", "mayor", "mom", "doctor", "max", "zoe", "remote", "cookie", "jar",
     "snail", "turtle", "secret", "wait", "actually", "twist", "fastest", "slowest", "follow", "more",
     "hundred", "fifty", "thirty", "skateboard", "pizza", "bike", "island", "boat", "dock", "school",
     "playground", "hospital", "farm", "plaza", "button", "gravity", "rule", "running", "run", "sprint",
+    "thousand", "million", "gold", "golden", "magic", "winner", "king", "queen", "hero", "money",
+    "coins", "truth", "miracle", "balloon", "dragon", "kite", "mirror", "clock", "samosa", "ladder",
 }
+plan_path = os.path.join(clip, "plan.json")
+if os.path.exists(plan_path):
+    try:
+        _pl = json.load(open(plan_path, encoding="utf8"))
+        RED_WORDS.update(str(w).strip().lower() for w in (_pl.get("highlight_red") or []) if str(w).strip())
+        YELLOW_WORDS.update(str(w).strip().lower() for w in (_pl.get("highlight_yellow") or []) if str(w).strip())
+    except Exception:
+        pass
 caps = []
 is_hi = bool(glob.glob(os.path.join(clip, "beats_hi.json")))
 if words and len(times) >= len(words):
