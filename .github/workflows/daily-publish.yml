@@ -1,0 +1,163 @@
+name: HypeVault Daily Cloud Poster (8am/9am/6pm/7pm IST)
+
+on:
+  schedule:
+    # Exact daily IST upload schedule: 8:00 AM HI (02:30 UTC), 9:00 AM EN (03:30 UTC),
+    # 6:00 PM HI (12:30 UTC), 7:00 PM EN (13:30 UTC)
+    # Posts pre-rendered Drive videos in ~45-90s (~120-240 min/month = 6-12% of free 2,000 min limit!).
+    - cron: "30 2,3,12,13 * * *"
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "morning_hi | morning_en | evening_hi | evening_en (blank = auto from IST clock)"
+        required: false
+        default: ""
+      allow_cpu_fallback:
+        description: "Only set true to render on CPU if Drive buffer is empty (burns ~90+ GitHub min)"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  publish-next-slot:
+    if: vars.ENABLE_AUTO_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Publisher & FFmpeg Dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          python -m pip install --upgrade pip
+          pip install google-genai google-api-python-client google-auth-oauthlib imageio-ffmpeg
+
+      - name: Restore Credentials Safely From GitHub Secrets
+        run: |
+          mkdir -p credentials
+          printf '%s' '${{ secrets.YT_TOKEN_JSON }}' > credentials/token.json
+          printf '%s' '${{ secrets.YT_CLIENT_SECRETS_JSON }}' > credentials/client_secrets.json
+          printf '%s' '${{ secrets.DRIVE_TOKEN_JSON }}' > credentials/drive_token.json
+          printf '%s' '${{ secrets.TG_CREDS_JSON }}' > credentials/telegram.json
+          printf '%s' '${{ secrets.IG_WEBHOOK_JSON }}' > credentials/instagram_webhook.json
+          python drive_state_sync.py pull || true
+
+      - name: Fetch Pre-Rendered Bundle (Google Drive Queue First -> Release Fallback)
+        id: bundle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SLOT_IN: ${{ github.event.inputs.slot }}
+        run: |
+          mkdir -p release_bundle
+          HR_UTC=$(date -u +%H)
+          if [ "$SLOT_IN" = "morning_hi" ] || [ "$SLOT_IN" = "evening_hi" ] || { [ -z "$SLOT_IN" ] && { [ "$HR_UTC" = "02" ] || [ "$HR_UTC" = "09" ] || [ "$HR_UTC" = "12" ]; }; }; then
+            echo "lang=hi" >> "$GITHUB_OUTPUT"
+          else
+            echo "lang=en" >> "$GITHUB_OUTPUT"
+          fi
+          SLOT_ARG=""
+          if [ -n "$SLOT_IN" ]; then
+            SLOT_ARG="--slot $SLOT_IN"
+          fi
+          if python cloud_publish_slot.py fetch --bundle-dir release_bundle $SLOT_ARG; then
+            echo "drive_ready=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "drive_ready=0" >> "$GITHUB_OUTPUT"
+            if [ "$SLOT_IN" = "morning_hi" ] || [ "$SLOT_IN" = "evening_hi" ] || { [ -z "$SLOT_IN" ] && { [ "$HR_UTC" = "02" ] || [ "$HR_UTC" = "09" ] || [ "$HR_UTC" = "12" ]; }; }; then
+              gh release download bundle-hi --dir release_bundle --clobber || gh release download latest-prepared-bundle --dir release_bundle --clobber || true
+            else
+              gh release download bundle-en --dir release_bundle --clobber || true
+            fi
+          fi
+
+      - name: Install Fallback Render Dependencies Only If Explicitly Enabled
+        if: github.event.inputs.allow_cpu_fallback == true
+        run: |
+          NEED_RENDER=0
+          if [ "${{ steps.bundle.outputs.lang }}" = "hi" ] && [ ! -f release_bundle/hindi.mp4 ]; then NEED_RENDER=1; fi
+          if [ "${{ steps.bundle.outputs.lang }}" = "en" ] && [ ! -f release_bundle/english.mp4 ]; then NEED_RENDER=1; fi
+          if [ "$NEED_RENDER" = "1" ]; then
+            sudo apt-get update && sudo apt-get install -y xvfb libgl1 libgl1-mesa-dri libxi6 libxkbcommon0 libxrender1 libxfixes3 libglu1-mesa
+            wget -q https://download.blender.org/release/Blender5.0/blender-5.0.1-linux-x64.tar.xz
+            tar -xf blender-5.0.1-linux-x64.tar.xz
+            sudo mv blender-5.0.1-linux-x64 /opt/blender
+            sudo ln -sf /opt/blender/blender /usr/local/bin/blender
+            rm -f blender-5.0.1-linux-x64.tar.xz
+            pip install -r town-story-engine-main/requirements.txt
+          fi
+
+      - name: Publish Active IST Slot to YouTube Shorts + Instagram Reels
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          SLOT_ARG=""
+          if [ -n "${{ github.event.inputs.slot }}" ]; then
+            SLOT_ARG="--slot ${{ github.event.inputs.slot }}"
+          fi
+          NO_CPU_FLAG="--no-cpu-render"
+          if [ "${{ github.event.inputs.allow_cpu_fallback }}" = "true" ]; then
+            NO_CPU_FLAG=""
+          fi
+          if command -v xvfb-run >/dev/null 2>&1; then
+            xvfb-run -a python cloud_publish_slot.py publish --bundle-dir release_bundle $SLOT_ARG $NO_CPU_FLAG
+          else
+            python cloud_publish_slot.py publish --bundle-dir release_bundle $SLOT_ARG $NO_CPU_FLAG
+          fi
+
+      - name: Persist Updated PDF Queue Progress (Private Drive + Repo if private)
+        run: |
+          python drive_state_sync.py push || true
+          if [ "${{ vars.DRIVE_ONLY_STATE }}" != "true" ]; then
+            git config user.name "hypevault-bot"
+            git config user.email "bot@hypevault.local"
+            git add pdf_scripts_state.json history.json
+            git diff --cached --quiet || (git commit -m "Update PDF script publish state [skip ci]" && git push)
+          fi
+
+      - name: Replenish 12-Video Drive Buffer in Background
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run cloud-buffer-fill.yml --repo "${{ github.repository }}" || true
+
+      - name: Clean Cloud Bundle & Old Workflow Storage
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SLOT_IN: ${{ github.event.inputs.slot }}
+        run: |
+          HR_UTC=$(date -u +%H)
+          if [ "$SLOT_IN" = "morning_hi" ] || [ "$SLOT_IN" = "evening_hi" ] || { [ -z "$SLOT_IN" ] && { [ "$HR_UTC" = "02" ] || [ "$HR_UTC" = "09" ] || [ "$HR_UTC" = "12" ]; }; }; then
+            gh release delete bundle-hi --yes --cleanup-tag || true
+          else
+            gh release delete bundle-en --yes --cleanup-tag || true
+            gh release delete latest-prepared-bundle --yes --cleanup-tag || true
+          fi
+          gh api repos/${{ github.repository }}/actions/artifacts --jq '.artifacts[].id' | while read -r AID; do
+            gh api -X DELETE repos/${{ github.repository }}/actions/artifacts/$AID || true
+          done
+          gh cache list --json id -q '.[].id' | while read -r CID; do
+            gh cache delete "$CID" || true
+          done
+
+      - name: Send Urgent Telegram Alert on Failure
+        if: failure()
+        env:
+          TG_CREDS_JSON: ${{ secrets.TG_CREDS_JSON }}
+        run: |
+          mkdir -p credentials
+          if [ -n "$TG_CREDS_JSON" ] && [ ! -f credentials/telegram.json ]; then
+            printf '%s' "$TG_CREDS_JSON" > credentials/telegram.json
+          fi
+          python hourly_telegram_report.py --urgent "URGENT: HypeVault Auto-Poster failed on run ${{ github.run_id }}! Check YouTube/IG auth or logs: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" || true

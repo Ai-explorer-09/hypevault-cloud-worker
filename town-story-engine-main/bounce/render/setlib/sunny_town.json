@@ -1,0 +1,21 @@
+{
+  "look": "day",
+  "surface": "concrete",
+  "ambience": ["amb_street", 30],
+  "stage": [-26, -12, 26, 12],
+  "lanes": [
+    [-85, -16, 85, -16],
+    [-85, 16, 85, 16],
+    [-85, -23, 85, -23],
+    [-85, 23, 85, 23]
+  ],
+  "spots": [
+    [-22, -13, 25],
+    [22, -13, -25],
+    [-26, 14, 155],
+    [26, 14, -155],
+    [-12, -18, 10],
+    [12, -18, -10]
+  ],
+  "use": "vibrant sunny town square boulevard with colorful shops, crosswalks, fountain, sticky-mud hazard zone, benches, streetlights, traffic lights, hydrants, trees and full town aerial views"
+}

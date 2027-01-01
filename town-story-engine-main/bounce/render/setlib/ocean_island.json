@@ -1,0 +1,10 @@
+{
+  "use": "coastal harbor village perched on an ocean island/shell: lookout tower, stalls, dock, seaside town",
+  "look": "day",
+  "surface": "concrete",
+  "ambience": ["amb_park", 32],
+  "regions": [[[-200, 12, 200, 200], "grass"]],
+  "stage": [-20, -14, 20, 12],
+  "lanes": [[-26, -9.5, 26, -9.5]],
+  "spots": [[-15, -7, 30], [15, -7, -40]]
+}

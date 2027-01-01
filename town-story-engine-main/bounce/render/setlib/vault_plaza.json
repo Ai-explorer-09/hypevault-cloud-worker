@@ -1,0 +1,10 @@
+{
+  "use": "towering underground concourse and giant steel DO NOT OPEN vault door with glowing neon tubes and red carpet",
+  "look": "hall",
+  "surface": "tile",
+  "ambience": ["amb_school_hall", 30],
+  "regions": [[[-6, -24, 6, 12], "carpet"]],
+  "stage": [-16, -12, 16, 10],
+  "lanes": [[-22, -9.5, 22, -9.5]],
+  "spots": [[-14, -7, 25], [14, -7, -25]]
+}

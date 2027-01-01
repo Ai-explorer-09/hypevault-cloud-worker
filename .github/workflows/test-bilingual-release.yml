@@ -1,0 +1,75 @@
+name: HypeVault Bilingual Test Release (No Public Posting)
+
+on:
+  workflow_dispatch:
+    inputs:
+      idea:
+        description: "Story idea keyword (optional)"
+        required: false
+        default: ""
+      fps:
+        description: "Render frame rate"
+        required: false
+        default: "30"
+      quality:
+        description: "preview | final"
+        required: false
+        default: "final"
+
+jobs:
+  generate-and-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install FFmpeg & Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg xvfb libgl1 libxi6 libxkbcommon0 libglu1-mesa
+          wget -q https://download.blender.org/release/Blender4.3/blender-4.3.2-linux-x64.tar.xz
+          tar -xf blender-4.3.2-linux-x64.tar.xz
+          sudo mv blender-4.3.2-linux-x64 /opt/blender
+          sudo ln -sf /opt/blender/blender /usr/local/bin/blender
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r town-story-engine-main/requirements.txt
+
+      - name: Generate Bilingual EN & HI Test Videos + Run QA
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          xvfb-run -a python town-story-engine-main/auto_town.py \
+            --lang both \
+            --quality "${{ github.event.inputs.quality }}" \
+            --fps "${{ github.event.inputs.fps }}" \
+            --idea "${{ github.event.inputs.idea }}" \
+            --name "ci_test_${{ github.run_number }}"
+
+      - name: Collect Release Artifacts
+        run: |
+          mkdir -p release_bundle
+          CLIP_DIR="town-story-engine-main/bounce/clips/ci_test_${{ github.run_number }}"
+          HI_DIR="town-story-engine-main/bounce/clips/ci_test_${{ github.run_number }}_hi"
+          cp "$CLIP_DIR/out.mp4" release_bundle/english.mp4
+          cp "$CLIP_DIR/en_metadata.json" release_bundle/english_metadata.json
+          cp "$CLIP_DIR/qa_report.json" release_bundle/english_qa_report.json
+          cp "$HI_DIR/out.mp4" release_bundle/hindi.mp4
+          cp "$HI_DIR/hi_metadata.json" release_bundle/hindi_metadata.json
+          cp "$HI_DIR/qa_report.json" release_bundle/hindi_qa_report.json
+
+      - name: Publish Draft GitHub Release for User Approval
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "test-build-${{ github.run_number }}"
+          name: "HypeVault Test Build #${{ github.run_number }} (Review Gate)"
+          draft: true
+          files: release_bundle/*

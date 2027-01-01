@@ -1,0 +1,10 @@
+{
+  "use": "rural town square beside a gigantic towering haystack mountain, hay bank, tool shop, and red farm barn",
+  "look": "day",
+  "surface": "grass",
+  "ambience": ["amb_park", 30],
+  "regions": [[[-18, -12, 18, 12], "concrete"]],
+  "stage": [-20, -12, 20, 12],
+  "lanes": [[-28, -9.5, 28, -9.5]],
+  "spots": [[-15, -7, 25], [15, -7, -25]]
+}
