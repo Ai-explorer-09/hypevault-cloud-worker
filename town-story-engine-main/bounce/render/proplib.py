@@ -14,10 +14,18 @@ import sets as S
 _MATS = {}
 
 
-def _m(color, rough=0.5, emit=0.0, spec=0.35):
-    key = (color, rough, emit)
+def _m(color, rough=0.5, emit=0.0, spec=0.35, metal=0.0):
+    key = (color, rough, emit, metal)
     if key not in _MATS:
-        _MATS[key] = S.mat("prop_%s" % color.strip("#"), color, rough, emit, spec)
+        m = S.mat("prop_%s" % color.strip("#"), color, rough, emit, spec)
+        if metal > 0:
+            try:
+                bsdf = m.node_tree.nodes.get("Principled BSDF")
+                if bsdf:
+                    bsdf.inputs["Metallic"].default_value = metal
+            except Exception:
+                pass
+        _MATS[key] = m
     return _MATS[key]
 
 
@@ -27,14 +35,14 @@ class Kit:
         bpy.context.scene.collection.objects.link(self.root)
         self.name = name
 
-    def _ob(self, bm, color, loc, rot, rough, emit, bevel, smooth):
+    def _ob(self, bm, color, loc, rot, rough, emit, bevel, smooth, metal=0.0):
         me = bpy.data.meshes.new(self.name)
         bm.to_mesh(me)
         bm.free()
         if smooth:
             for p in me.polygons:
                 p.use_smooth = True
-        me.materials.append(_m(color, rough, emit))
+        me.materials.append(_m(color, rough, emit, metal=metal))
         ob = bpy.data.objects.new(self.name + "_part", me)
         bpy.context.scene.collection.objects.link(ob)
         ob.parent = self.root
@@ -47,20 +55,20 @@ class Kit:
             md.limit_method = "ANGLE"
         return ob
 
-    def box(self, size, loc, color, rot=(0, 0, 0), rough=0.5, emit=0.0, bevel=0.05):
+    def box(self, size, loc, color, rot=(0, 0, 0), rough=0.5, emit=0.0, bevel=0.05, metal=0.0):
         bm = bmesh.new()
         bmesh.ops.create_cube(bm, size=1.0)
         bmesh.ops.scale(bm, vec=size, verts=bm.verts)
-        return self._ob(bm, color, loc, rot, rough, emit, min(bevel, min(size) * 0.3), False)
+        return self._ob(bm, color, loc, rot, rough, emit, min(bevel, min(size) * 0.3), False, metal=metal)
 
-    def cyl(self, r, h, loc, color, rot=(0, 0, 0), r2=None, sides=24, rough=0.5, emit=0.0, bevel=0.03):
+    def cyl(self, r, h, loc, color, rot=(0, 0, 0), r2=None, sides=24, rough=0.5, emit=0.0, bevel=0.03, metal=0.0):
         """Cylinder / frustum centred on loc (axis = local z before rot)."""
         bm = bmesh.new()
         bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=sides, radius1=r,
                               radius2=r if r2 is None else r2, depth=h)
-        return self._ob(bm, color, loc, rot, rough, emit, min(bevel, h * 0.3, r * 0.3), True)
+        return self._ob(bm, color, loc, rot, rough, emit, min(bevel, h * 0.3, r * 0.3), True, metal=metal)
 
-    def torus(self, R, r, loc, color, rot=(0, 0, 0), seg=28, ring=10, rough=0.6, emit=0.0):
+    def torus(self, R, r, loc, color, rot=(0, 0, 0), seg=28, ring=10, rough=0.6, emit=0.0, metal=0.0):
         bm = bmesh.new()
         rows = []
         for i in range(seg):
@@ -78,13 +86,13 @@ class Kit:
                 a, b = rows[i][j], rows[(i + 1) % seg][j]
                 c, d = rows[(i + 1) % seg][(j + 1) % ring], rows[i][(j + 1) % ring]
                 bm.faces.new((a, b, c, d))
-        return self._ob(bm, color, loc, rot, rough, emit, 0.0, True)
+        return self._ob(bm, color, loc, rot, rough, emit, 0.0, True, metal=metal)
 
-    def sphere(self, r, loc, color, scale=(1, 1, 1), rough=0.5, emit=0.0):
+    def sphere(self, r, loc, color, scale=(1, 1, 1), rough=0.5, emit=0.0, metal=0.0):
         bm = bmesh.new()
         bmesh.ops.create_uvsphere(bm, u_segments=20, v_segments=12, radius=r)
         bmesh.ops.scale(bm, vec=scale, verts=bm.verts)
-        return self._ob(bm, color, loc, (0, 0, 0), rough, emit, 0.0, True)
+        return self._ob(bm, color, loc, (0, 0, 0), rough, emit, 0.0, True, metal=metal)
 
 
 # ------------------------------------------------------------------ hand props
@@ -608,8 +616,9 @@ def finish_ribbon(k):
 
 
 def gold_coin(k):
-    k.cyl(0.4, 0.14, (0, 0, 0.42), "#facc15", rot=(90, 0, 0), sides=24, rough=0.2, emit=0.35)
-    k.cyl(0.28, 0.17, (0, 0, 0.42), "#f59e0b", rot=(90, 0, 0), sides=24, rough=0.25)
+    k.cyl(0.4, 0.12, (0, 0, 0.42), "#facc15", rot=(90, 0, 0), sides=28, rough=0.18, emit=0.2, metal=0.92)
+    k.torus(0.38, 0.04, (0, 0, 0.42), "#fbbf24", rot=(90, 0, 0), rough=0.16, metal=0.95)
+    k.cyl(0.24, 0.15, (0, 0, 0.42), "#f59e0b", rot=(90, 0, 0), sides=24, rough=0.22, metal=0.9)
 
 
 def balloon(k):
@@ -685,23 +694,412 @@ def dragon_egg(k):
 
 
 def bucket(k):
-    k.cyl(0.62, 1.35, (0, 0, 0.68), "#94a3b8", r2=0.75, sides=20, rough=0.4)
-    k.cyl(0.68, 0.08, (0, 0, 1.28), "#bae6fd", sides=20, rough=0.1, emit=1.1)
+    k.cyl(0.62, 1.35, (0, 0, 0.68), "#94a3b8", r2=0.75, sides=24, rough=0.28, metal=0.85)
+    k.torus(0.75, 0.045, (0, 0, 1.35), "#cbd5e1", rough=0.2, metal=0.9)
+    k.torus(0.78, 0.035, (0, 0, 1.36), "#475569", rot=(28, 0, 0), rough=0.3, metal=0.85)
+    k.cyl(0.68, 0.08, (0, 0, 1.24), "#bae6fd", sides=24, rough=0.06, emit=0.85)
 
 
 def mirror(k):
-    k.box((2.4, 0.35, 5.0), (0, 0, 2.55), "#d97706", rough=0.35, bevel=0.1)
-    k.box((2.0, 0.38, 4.4), (0, 0.02, 2.65), "#bae6fd", rough=0.05, emit=0.35, bevel=0.02)
-    k.box((2.8, 0.9, 0.25), (0, 0, 0.12), "#92400e", rough=0.6)
+    k.box((2.4, 0.35, 5.0), (0, 0, 2.55), "#b45309", rough=0.28, bevel=0.12, metal=0.75)
+    k.box((2.18, 0.37, 4.7), (0, 0.01, 2.6), "#facc15", rough=0.2, bevel=0.05, metal=0.88)
+    k.box((1.95, 0.39, 4.4), (0, 0.03, 2.62), "#dbeafe", rough=0.04, emit=0.25, bevel=0.02)
+    k.box((2.8, 0.9, 0.25), (0, 0, 0.12), "#78350f", rough=0.55)
 
 
 def piggy_bank(k):
-    k.box((1.9, 1.3, 1.2), (0, 0, 0.75), "#f472b6", rough=0.35, bevel=0.22)
-    k.cyl(0.32, 0.25, (1.0, 0, 0.7), "#ec4899", rot=(0, 90, 0), sides=16)
+    k.box((1.9, 1.3, 1.2), (0, 0, 0.75), "#f472b6", rough=0.28, bevel=0.25)
+    k.cyl(0.32, 0.26, (1.0, 0, 0.72), "#f9a8d4", rot=(0, 90, 0), sides=18, rough=0.3)
+    for z in (0.68, 0.76):
+        k.sphere(0.05, (1.14, 0.11 if z < 0.72 else -0.11, z), "#be185d")
     k.box((0.5, 0.12, 0.08), (0, 0, 1.36), "#111827")
+    k.cyl(0.24, 0.05, (0, 0, 1.42), "#facc15", rot=(0, 15, 0), rough=0.18, metal=0.9)
     for sx in (-0.55, 0.55):
         for sy in (-0.38, 0.38):
             k.cyl(0.18, 0.35, (sx, sy, 0.18), "#db2777")
+
+
+def shoe(k):
+    k.box((0.56, 1.18, 0.14), (0, 0.02, 0.07), "#f8fafc", bevel=0.05, rough=0.45)
+    k.box((0.52, 0.96, 0.34), (0, -0.06, 0.28), "#2563eb", bevel=0.14, rough=0.4)
+    k.sphere(0.27, (0, 0.42, 0.24), "#f8fafc", scale=(1.0, 1.1, 0.75), rough=0.35)
+    for y in (0.05, 0.18, 0.3):
+        k.box((0.36, 0.05, 0.04), (0, y, 0.46), "#ffffff", bevel=0.01)
+
+
+def bag(k):
+    k.box((1.2, 0.68, 1.45), (0, 0, 0.75), "#dc2626", bevel=0.18, rough=0.5)
+    k.box((0.92, 0.26, 0.72), (0, 0.42, 0.5), "#b91c1c", bevel=0.1, rough=0.5)
+    k.box((0.76, 0.08, 0.05), (0, 0.56, 0.8), "#facc15", bevel=0.01, metal=0.85)
+    k.torus(0.22, 0.05, (0, -0.05, 1.54), "#1f2937", rot=(0, 90, 0))
+
+
+def key(k):
+    k.torus(0.2, 0.05, (0, -0.35, 0.08), "#facc15", rough=0.18, metal=0.95)
+    k.cyl(0.055, 0.72, (0, 0.18, 0.08), "#facc15", rot=(90, 0, 0), sides=14, rough=0.18, metal=0.95)
+    k.box((0.18, 0.09, 0.06), (0.11, 0.46, 0.08), "#fbbf24", metal=0.95, rough=0.2)
+    k.box((0.14, 0.09, 0.06), (0.09, 0.32, 0.08), "#fbbf24", metal=0.95, rough=0.2)
+
+
+def crown(k):
+    k.cyl(0.55, 0.26, (0, 0, 0.13), "#facc15", sides=24, rough=0.16, metal=0.95)
+    k.sphere(0.46, (0, 0, 0.34), "#991b1b", scale=(1.0, 1.0, 0.72), rough=0.8)
+    for i in range(6):
+        a = 2 * math.pi * i / 6
+        x, y = 0.5 * math.cos(a), 0.5 * math.sin(a)
+        k.cyl(0.11, 0.4, (x, y, 0.42), "#facc15", r2=0.02, sides=6, rough=0.16, metal=0.95)
+        k.sphere(0.075, (x * 1.04, y * 1.04, 0.32), "#ef4444" if i % 2 == 0 else "#3b82f6", rough=0.1, emit=0.25)
+
+
+def glasses(k):
+    for sx in (-1, 1):
+        k.torus(0.22, 0.045, (sx * 0.28, 0.42, 0.18), "#111827", rot=(90, 0, 0), rough=0.2)
+        k.cyl(0.19, 0.03, (sx * 0.28, 0.42, 0.18), "#bae6fd", rot=(90, 0, 0), rough=0.05, emit=0.15)
+        k.box((0.05, 0.78, 0.05), (sx * 0.49, 0.02, 0.2), "#111827")
+    k.box((0.18, 0.05, 0.05), (0, 0.42, 0.2), "#111827")
+
+
+def hat(k):
+    k.cyl(0.68, 0.07, (0, 0, 0.04), "#1f2937", sides=28, rough=0.65)
+    k.cyl(0.42, 0.65, (0, 0, 0.38), "#1f2937", r2=0.38, sides=24, rough=0.65)
+    k.cyl(0.43, 0.12, (0, 0, 0.15), "#dc2626", sides=24, rough=0.35)
+
+
+def pillow(k):
+    k.box((1.5, 1.1, 0.42), (0, 0, 0.22), "#f8fafc", bevel=0.18, rough=0.8)
+    k.box((1.52, 1.12, 0.06), (0, 0, 0.22), "#93c5fd", bevel=0.02, rough=0.6)
+
+
+def candle(k):
+    k.cyl(0.26, 0.07, (0, 0, 0.035), "#d97706", sides=20, rough=0.2, metal=0.9)
+    k.cyl(0.13, 0.72, (0, 0, 0.42), "#fef3c7", sides=18, rough=0.4)
+    k.sphere(0.1, (0, 0, 0.94), "#fb923c", scale=(0.65, 0.65, 1.6), emit=2.8)
+    k.sphere(0.05, (0, 0, 0.9), "#fef08a", scale=(0.6, 0.6, 1.2), emit=4.0)
+
+
+def ice_cream(k):
+    k.cyl(0.28, 0.85, (0, 0, 0.42), "#d97706", r2=0.04, rot=(180, 0, 0), sides=16, rough=0.75)
+    k.sphere(0.29, (0, 0, 0.92), "#f9a8d4", rough=0.45)
+    k.sphere(0.24, (0, 0.03, 1.16), "#fef3c7", rough=0.45)
+    k.sphere(0.075, (0, 0.04, 1.38), "#dc2626", rough=0.15)
+
+
+def mango(k):
+    k.sphere(0.28, (0, 0, 0.26), "#f59e0b", scale=(0.88, 1.22, 0.85), rough=0.35)
+    k.sphere(0.22, (0, 0.14, 0.3), "#ef4444", scale=(0.75, 0.8, 0.75), rough=0.35)
+    k.box((0.04, 0.16, 0.03), (0.08, 0.32, 0.38), "#16a34a", rot=(10, 0, 35))
+
+
+def banana(k):
+    k.cyl(0.11, 0.55, (0, -0.18, 0.18), "#facc15", rot=(70, 0, 0), sides=14, rough=0.35)
+    k.cyl(0.11, 0.55, (0, 0.2, 0.18), "#facc15", rot=(-70, 0, 0), sides=14, rough=0.35)
+    k.box((0.06, 0.1, 0.06), (0, -0.46, 0.26), "#78350f")
+
+
+def roti(k):
+    k.cyl(0.46, 0.04, (0, 0, 0.02), "#cbd5e1", sides=24, rough=0.2, metal=0.85)
+    k.cyl(0.38, 0.07, (0, 0, 0.07), "#e6b87d", sides=24, rough=0.85)
+
+
+def torch(k):
+    k.cyl(0.11, 0.85, (0, 0, 0.45), "#374151", sides=18, rough=0.35, metal=0.7)
+    k.cyl(0.2, 0.25, (0, 0, 0.96), "#1f2937", r2=0.12, sides=18, rough=0.3, metal=0.7)
+    k.cyl(0.17, 0.04, (0, 0, 1.09), "#fef08a", sides=18, rough=0.1, emit=3.2)
+
+
+def letter(k):
+    k.box((1.08, 0.74, 0.05), (0, 0, 0.03), "#fefce8", bevel=0.01, rough=0.7)
+    k.box((0.76, 0.04, 0.055), (0, 0.16, 0.03), "#cbd5e1", rot=(0, 0, 22))
+    k.box((0.76, 0.04, 0.055), (0, 0.16, 0.03), "#cbd5e1", rot=(0, 0, -22))
+    k.cyl(0.1, 0.035, (0, 0.0, 0.065), "#dc2626", sides=16, rough=0.25)
+
+
+def bottle(k):
+    k.cyl(0.22, 0.78, (0, 0, 0.4), "#93c5fd", sides=20, rough=0.08)
+    k.cyl(0.19, 0.45, (0, 0, 0.26), "#38bdf8", sides=18, rough=0.06, emit=0.25)
+    k.cyl(0.09, 0.34, (0, 0, 0.95), "#93c5fd", r2=0.21, sides=18, rough=0.08)
+    k.cyl(0.095, 0.12, (0, 0, 1.16), "#92400e", sides=14, rough=0.75)
+
+
+def soap(k):
+    k.box((0.68, 0.44, 0.22), (0, 0, 0.11), "#f472b6", bevel=0.08, rough=0.22)
+    for (x, y, r) in ((0.18, 0.1, 0.09), (-0.16, -0.08, 0.07), (0.04, -0.14, 0.06)):
+        k.sphere(r, (x, y, 0.24), "#f0f9ff", rough=0.05, emit=0.45)
+
+
+def pencil(k):
+    k.cyl(0.075, 1.1, (0, 0, 0.56), "#facc15", sides=6, rough=0.4)
+    k.cyl(0.078, 0.12, (0, 0, 1.15), "#cbd5e1", sides=12, rough=0.2, metal=0.9)
+    k.cyl(0.074, 0.16, (0, 0, 1.28), "#f472b6", sides=14, rough=0.7)
+    k.cyl(0.075, 0.22, (0, 0, -0.1), "#fde68a", r2=0.01, rot=(180, 0, 0), sides=12)
+    k.sphere(0.025, (0, 0, -0.2), "#111827")
+
+
+def cup(k):
+    k.cyl(0.38, 0.05, (0, 0, 0.03), "#f8fafc", r2=0.24, sides=24, rough=0.2)
+    k.cyl(0.24, 0.36, (0, 0, 0.23), "#f8fafc", r2=0.3, sides=24, rough=0.2)
+    k.torus(0.14, 0.035, (0.29, 0, 0.25), "#f8fafc", rot=(90, 0, 0), rough=0.2)
+    k.cyl(0.24, 0.04, (0, 0, 0.37), "#78350f", sides=20, rough=0.1)
+
+
+def whistle(k):
+    k.cyl(0.16, 0.26, (0, 0.08, 0.18), "#e2e8f0", rot=(0, 90, 0), sides=20, rough=0.15, metal=0.92)
+    k.box((0.18, 0.38, 0.18), (0, -0.18, 0.22), "#cbd5e1", rough=0.15, metal=0.92)
+    k.torus(0.09, 0.02, (0, 0.26, 0.18), "#94a3b8", rot=(90, 0, 0), metal=0.92)
+
+
+def broom(k):
+    k.cyl(0.07, 3.3, (0, 0, 2.55), "#92400e", sides=14, rough=0.6)
+    k.cyl(0.46, 0.95, (0, 0, 0.48), "#eab308", r2=0.15, sides=16, rough=0.85)
+    k.cyl(0.24, 0.12, (0, 0, 0.9), "#dc2626", sides=16, rough=0.45)
+
+
+def cake(k):
+    k.cyl(1.15, 0.14, (0, 0, 0.07), "#f8fafc", sides=28, rough=0.25)
+    k.cyl(0.98, 0.65, (0, 0, 0.45), "#fef3c7", sides=28, rough=0.5)
+    k.cyl(0.72, 0.52, (0, 0, 1.02), "#f9a8d4", sides=24, rough=0.45)
+    k.cyl(1.01, 0.12, (0, 0, 0.74), "#ec4899", sides=28, rough=0.35)
+    for i in range(5):
+        a = 2 * math.pi * i / 5
+        x, y = 0.46 * math.cos(a), 0.46 * math.sin(a)
+        k.cyl(0.045, 0.35, (x, y, 1.44), "#38bdf8" if i % 2 else "#facc15", sides=10)
+        k.sphere(0.055, (x, y, 1.66), "#fb923c", scale=(0.7, 0.7, 1.4), emit=2.6)
+
+
+def fridge(k):
+    k.box((3.2, 2.5, 7.2), (0, 0, 3.65), "#e2e8f0", bevel=0.18, rough=0.22)
+    k.box((3.24, 0.08, 0.08), (0, 1.25, 4.9), "#64748b", bevel=0.01)
+    k.box((0.12, 0.18, 1.4), (-1.15, 1.38, 6.0), "#94a3b8", rough=0.18, metal=0.9)
+    k.box((0.12, 0.18, 2.4), (-1.15, 1.38, 3.2), "#94a3b8", rough=0.18, metal=0.9)
+    k.box((0.55, 0.06, 0.25), (0.8, 1.27, 6.3), "#38bdf8", emit=0.9, bevel=0.01)
+
+
+def bell(k):
+    k.box((1.9, 0.32, 0.25), (0, 0, 2.55), "#78350f", rough=0.65)
+    k.cyl(0.95, 1.45, (0, 0, 1.45), "#facc15", r2=0.45, sides=28, rough=0.16, metal=0.95)
+    k.torus(0.94, 0.09, (0, 0, 0.74), "#eab308", rough=0.18, metal=0.95)
+    k.sphere(0.22, (0, 0, 0.6), "#b45309", rough=0.25, metal=0.9)
+
+
+def car(k):
+    k.box((4.6, 9.2, 1.45), (0, 0, 1.35), "#ef4444", bevel=0.25, rough=0.22)
+    k.box((4.1, 4.6, 1.3), (0, -0.4, 2.65), "#ef4444", bevel=0.22, rough=0.22)
+    k.box((3.8, 4.8, 0.95), (0, -0.4, 2.62), "#93c5fd", bevel=0.12, rough=0.08, emit=0.18)
+    for sx in (-1.55, 1.55):
+        k.sphere(0.32, (sx, 4.6, 1.45), "#fef08a", rough=0.1, emit=2.0)
+        k.sphere(0.26, (sx, -4.6, 1.45), "#dc2626", rough=0.2, emit=1.1)
+    for sx in (-2.35, 2.35):
+        for sy in (-2.8, 2.8):
+            k.cyl(0.85, 0.55, (sx, sy, 0.85), "#111827", rot=(0, 90, 0), sides=22, rough=0.75)
+            k.cyl(0.48, 0.6, (sx, sy, 0.85), "#cbd5e1", rot=(0, 90, 0), sides=18, rough=0.2, metal=0.9)
+
+
+def boat(k):
+    k.box((3.8, 8.2, 1.1), (0, 0, 0.65), "#92400e", bevel=0.25, rough=0.65)
+    k.box((3.2, 6.8, 0.8), (0, 0, 0.92), "#78350f", bevel=0.1, rough=0.7)
+    for y in (-1.5, 1.2):
+        k.box((3.4, 0.75, 0.16), (0, y, 1.15), "#b45309", bevel=0.03)
+    k.box((0.5, 0.5, 1.6), (0, 3.9, 1.05), "#d97706", rot=(15, 0, 0), bevel=0.1)
+
+
+def well(k):
+    k.cyl(2.1, 2.1, (0, 0, 1.05), "#94a3b8", sides=20, rough=0.88)
+    k.torus(2.05, 0.25, (0, 0, 2.1), "#64748b", rough=0.85)
+    k.cyl(1.75, 0.1, (0, 0, 1.75), "#38bdf8", sides=20, rough=0.08, emit=0.35)
+    for sx in (-1.85, 1.85):
+        k.box((0.35, 0.35, 4.6), (sx, 0, 4.2), "#78350f", rough=0.7)
+    k.box((4.4, 3.6, 0.45), (0, 0, 6.6), "#b45309", rot=(0, 0, 0), bevel=0.1)
+    k.cyl(0.22, 3.8, (0, 0, 5.2), "#92400e", rot=(0, 90, 0))
+
+
+def ladder(k):
+    for sx in (-0.85, 0.85):
+        k.box((0.2, 0.25, 8.0), (sx, 0, 4.0), "#b45309", bevel=0.04, rough=0.6)
+    for r in range(7):
+        k.cyl(0.08, 1.65, (0, 0, 0.9 + r * 1.05), "#d97706", rot=(0, 90, 0), sides=12)
+
+
+def suitcase(k):
+    k.box((2.3, 1.0, 1.6), (0, 0, 0.85), "#92400e", bevel=0.15, rough=0.45)
+    k.torus(0.26, 0.06, (0, 0, 1.72), "#451a03", rot=(0, 90, 0))
+    for sx in (-0.7, 0.7):
+        k.box((0.22, 1.06, 1.64), (sx, 0, 0.85), "#d97706", bevel=0.02, metal=0.85)
+
+
+def gift_box(k):
+    k.box((1.7, 1.7, 1.5), (0, 0, 0.75), "#ef4444", bevel=0.08, rough=0.35)
+    k.box((1.82, 1.82, 0.28), (0, 0, 1.52), "#dc2626", bevel=0.06, rough=0.35)
+    k.box((0.28, 1.86, 1.7), (0, 0, 0.85), "#facc15", bevel=0.02, metal=0.6)
+    k.box((1.86, 0.28, 1.7), (0, 0, 0.85), "#facc15", bevel=0.02, metal=0.6)
+
+
+def fan(k):
+    k.cyl(0.85, 0.16, (0, 0, 0.08), "#cbd5e1", sides=24, rough=0.25, metal=0.85)
+    k.cyl(0.14, 3.6, (0, 0, 1.9), "#94a3b8", sides=16, rough=0.2, metal=0.9)
+    k.torus(0.88, 0.06, (0, 0.15, 4.1), "#e2e8f0", rot=(90, 0, 0), metal=0.85)
+    k.cyl(0.2, 0.25, (0, 0.15, 4.1), "#3b82f6", rot=(90, 0, 0), sides=16)
+    for k_b in range(3):
+        k.box((0.26, 0.06, 1.4), (0, 0.18, 4.1), "#60a5fa", rot=(0, k_b * 120, 0), bevel=0.02)
+
+
+def radio(k):
+    k.box((2.1, 0.9, 1.35), (0, 0, 0.7), "#1f2937", bevel=0.14, rough=0.35)
+    for sx in (-0.58, 0.58):
+        k.cyl(0.36, 0.94, (sx, 0.04, 0.68), "#374151", rot=(90, 0, 0), sides=20, metal=0.7)
+    k.box((0.55, 0.06, 0.28), (0, 0.46, 0.92), "#facc15", emit=0.9)
+    k.cyl(0.03, 1.2, (0.85, -0.2, 1.8), "#e2e8f0", rot=(0, -18, 0), metal=0.95)
+
+
+def drum(k):
+    k.cyl(1.0, 1.3, (0, 0, 0.7), "#dc2626", sides=28, rough=0.3)
+    for z in (0.12, 1.32):
+        k.torus(1.0, 0.06, (0, 0, z), "#facc15", rough=0.18, metal=0.95)
+    k.cyl(0.95, 0.06, (0, 0, 1.34), "#fefce8", sides=28, rough=0.6)
+
+
+def scale(k):
+    k.box((1.2, 0.8, 0.2), (0, 0, 0.1), "#78350f", rough=0.5)
+    k.cyl(0.1, 1.8, (0, 0, 1.0), "#facc15", sides=16, rough=0.18, metal=0.95)
+    k.box((2.1, 0.12, 0.12), (0, 0, 1.85), "#facc15", metal=0.95)
+    for sx in (-0.9, 0.9):
+        k.cyl(0.45, 0.08, (sx, 0, 1.15), "#eab308", r2=0.32, sides=20, rough=0.18, metal=0.95)
+
+
+def pot(k):
+    k.cyl(0.9, 1.3, (0, 0, 0.65), "#b45309", r2=1.05, sides=24, rough=0.55)
+    k.torus(1.02, 0.09, (0, 0, 1.28), "#92400e", rough=0.55)
+    k.cyl(0.94, 0.08, (0, 0, 1.18), "#fef08a", sides=20, rough=0.12, emit=0.5)
+
+
+def scooter(k):
+    k.box((0.9, 2.8, 0.16), (0, 0, 0.42), "#3b82f6", bevel=0.06, rough=0.3)
+    k.cyl(0.08, 2.5, (0, 1.2, 1.65), "#e2e8f0", rot=(-12, 0, 0), sides=14, metal=0.9)
+    k.box((1.2, 0.14, 0.14), (0, 0.95, 2.85), "#ef4444", bevel=0.04)
+    for sy in (-1.2, 1.25):
+        k.cyl(0.35, 0.2, (0, sy, 0.35), "#111827", rot=(0, 90, 0), sides=20)
+
+
+def sofa(k):
+    k.box((6.2, 2.6, 1.1), (0, 0, 0.65), "#dc2626", bevel=0.2, rough=0.75)
+    k.box((6.2, 0.7, 1.8), (0, -1.0, 2.0), "#b91c1c", bevel=0.2, rough=0.75)
+    for sx in (-2.75, 2.75):
+        k.box((0.75, 2.6, 1.85), (sx, 0, 1.15), "#b91c1c", bevel=0.18, rough=0.75)
+    for x in (-1.6, 1.6):
+        k.box((1.1, 0.55, 0.9), (x, -0.35, 1.65), "#facc15", rot=(-12, 0, 0), bevel=0.18, rough=0.8)
+
+
+def dog(k):
+    import os, sys
+    rdir = os.path.dirname(os.path.abspath(__file__))
+    if rdir not in sys.path:
+        sys.path.insert(0, rdir)
+    import creatures
+    creatures.dog(k)
+
+
+def cat(k):
+    k.box((1.0, 2.1, 0.9), (0, 0, 1.2), "#f97316", bevel=0.25)
+    k.box((0.95, 0.9, 0.85), (0, 1.2, 1.9), "#fb923c", bevel=0.28)
+    for sx in (-1, 1):
+        k.cyl(0.18, 0.36, (sx * 0.32, 1.2, 2.45), "#f97316", r2=0.02, sides=3)
+        k.sphere(0.11, (sx * 0.24, 1.64, 2.02), "#22c55e", emit=0.35)
+        for y in (-0.7, 0.7):
+            k.box((0.28, 0.28, 0.8), (sx * 0.3, y, 0.4), "#f97316", bevel=0.08)
+    k.box((0.18, 1.1, 0.18), (0, -1.35, 1.9), "#f97316", rot=(-55, 0, 0), bevel=0.06)
+
+
+def cow(k):
+    k.box((2.4, 4.6, 2.0), (0, 0, 2.2), "#f8fafc", bevel=0.35, rough=0.7)
+    for (x, y, z) in ((-0.8, 0.6, 2.7), (0.9, -0.9, 2.5), (0.2, 0.1, 3.22)):
+        k.box((0.95, 1.1, 0.22), (x, y, z), "#1f2937", bevel=0.05)
+    k.box((1.5, 1.5, 1.4), (0, 2.8, 2.8), "#f8fafc", bevel=0.28)
+    k.box((1.2, 0.7, 0.65), (0, 3.65, 2.5), "#f9a8d4", bevel=0.18)
+    for sx in (-1, 1):
+        k.cyl(0.1, 0.5, (sx * 0.65, 2.7, 3.7), "#fef3c7", r2=0.03, rot=(0, sx * 25, 0))
+        for y in (-1.6, 1.6):
+            k.box((0.55, 0.55, 1.4), (sx * 0.75, y, 0.7), "#1f2937", bevel=0.1)
+
+
+def goat(k):
+    k.box((1.5, 3.0, 1.5), (0, 0, 1.75), "#f1f5f9", bevel=0.28, rough=0.75)
+    k.box((1.05, 1.25, 1.05), (0, 1.9, 2.45), "#e2e8f0", bevel=0.24)
+    k.box((0.25, 0.35, 0.55), (0, 2.35, 1.75), "#cbd5e1", rot=(20, 0, 0), bevel=0.08)
+    for sx in (-1, 1):
+        k.cyl(0.11, 0.75, (sx * 0.32, 1.55, 3.2), "#78350f", r2=0.03, rot=(-25, sx * 15, 0))
+        for y in (-1.0, 1.0):
+            k.box((0.36, 0.36, 1.05), (sx * 0.45, y, 0.55), "#e2e8f0", bevel=0.08)
+
+
+def duck(k):
+    k.sphere(0.65, (0, 0, 0.75), "#fef08a", scale=(0.95, 1.35, 0.85), rough=0.45)
+    k.sphere(0.42, (0, 0.7, 1.35), "#facc15", rough=0.45)
+    k.box((0.46, 0.48, 0.16), (0, 1.18, 1.26), "#f97316", bevel=0.06)
+    for sx in (-0.25, 0.25):
+        k.sphere(0.08, (sx, 1.02, 1.48), "#111827")
+        k.box((0.36, 0.5, 0.08), (sx * 1.1, 0.1, 0.05), "#f97316", bevel=0.02)
+
+
+def dragon(k):
+    k.box((2.6, 5.2, 2.2), (0, 0, 2.3), "#16a34a", bevel=0.35, rough=0.4)
+    k.box((1.9, 2.2, 1.7), (0, 3.3, 4.2), "#15803d", bevel=0.3)
+    for sx in (-1, 1):
+        k.box((3.2, 2.0, 0.14), (sx * 2.4, -0.2, 3.4), "#22c55e", rot=(0, sx * -22, 0), bevel=0.04)
+        k.sphere(0.24, (sx * 0.6, 4.35, 4.45), "#facc15", emit=1.6)
+        k.cyl(0.18, 1.0, (sx * 0.55, 2.7, 5.4), "#facc15", r2=0.02, rot=(-30, 0, 0))
+    k.box((0.5, 1.8, 0.6), (0, 5.2, 3.85), "#fb923c", rot=(8, 0, 0), emit=2.4, bevel=0.15)
+
+
+def whale(k):
+    k.sphere(3.0, (0, 0, 2.0), "#1d4ed8", scale=(1.0, 1.85, 0.7), rough=0.22)
+    k.sphere(2.5, (0, 0.2, 1.35), "#dbeafe", scale=(0.95, 1.65, 0.45), rough=0.3)
+    k.box((4.4, 1.6, 0.25), (0, -5.6, 2.2), "#1e40af", bevel=0.1)
+    k.box((1.6, 0.9, 0.25), (0, 2.2, 4.2), "#93c5fd", emit=0.8)
+
+
+def robot(k):
+    k.box((2.0, 1.3, 2.2), (0, 0, 3.0), "#64748b", bevel=0.15, rough=0.25, metal=0.85)
+    k.box((1.6, 1.4, 1.4), (0, 0, 4.9), "#94a3b8", bevel=0.18, rough=0.2, metal=0.9)
+    k.box((1.2, 0.12, 0.36), (0, 0.72, 4.95), "#38bdf8", emit=2.2, bevel=0.02)
+    k.cyl(0.05, 0.7, (0, 0, 5.95), "#94a3b8", metal=0.9)
+    k.sphere(0.14, (0, 0, 6.32), "#ef4444", emit=2.0)
+    for sx in (-1, 1):
+        k.box((0.55, 0.55, 1.8), (sx * 1.4, 0, 3.0), "#475569", metal=0.8)
+        k.box((0.6, 0.7, 1.8), (sx * 0.55, 0, 0.9), "#475569", metal=0.8)
+
+
+def ghost(k):
+    k.cyl(0.95, 3.2, (0, 0, 2.0), "#f8fafc", r2=0.85, sides=24, rough=0.2, emit=0.95)
+    k.sphere(0.95, (0, 0, 3.55), "#f8fafc", rough=0.2, emit=0.95)
+    for sx in (-0.34, 0.34):
+        k.sphere(0.18, (sx, 0.88, 3.65), "#111827")
+    k.sphere(0.22, (0, 0.9, 3.2), "#111827", scale=(1.0, 0.5, 1.4))
+
+
+def scarecrow(k):
+    k.cyl(0.14, 5.0, (0, 0, 2.5), "#78350f", rough=0.8)
+    k.cyl(0.12, 3.0, (0, 0, 3.5), "#78350f", rot=(0, 90, 0), rough=0.8)
+    k.box((1.3, 0.75, 1.8), (0, 0, 3.1), "#dc2626", bevel=0.1, rough=0.75)
+    k.sphere(0.58, (0, 0, 4.45), "#facc15", rough=0.8)
+    k.cyl(0.75, 0.1, (0, 0, 4.9), "#78350f", rough=0.8)
+    k.cyl(0.45, 0.55, (0, 0, 5.2), "#78350f", r2=0.2, rough=0.8)
+
+
+def chicken(k):
+    k.sphere(0.65, (0, 0, 0.95), "#f8fafc", scale=(0.95, 1.25, 0.95), rough=0.6)
+    k.sphere(0.38, (0, 0.55, 1.65), "#f8fafc", rough=0.6)
+    k.box((0.22, 0.32, 0.16), (0, 0.92, 1.62), "#f97316", bevel=0.04)
+    k.box((0.12, 0.38, 0.25), (0, 0.55, 2.08), "#ef4444", bevel=0.04)
+
+
+def elephant(k):
+    k.box((3.6, 5.2, 3.2), (0, 0, 3.2), "#94a3b8", bevel=0.45, rough=0.75)
+    k.box((2.4, 2.2, 2.2), (0, 3.0, 3.8), "#94a3b8", bevel=0.4, rough=0.75)
+    k.cyl(0.42, 2.6, (0, 4.4, 2.8), "#94a3b8", rot=(15, 0, 0), r2=0.25)
+    for sx in (-1, 1):
+        k.box((0.22, 1.8, 2.4), (sx * 1.35, 2.4, 3.9), "#cbd5e1", rot=(0, 0, sx * -20), bevel=0.1)
+        k.cyl(0.14, 1.3, (sx * 0.65, 4.45, 3.2), "#fefce8", rot=(65, 0, 0), r2=0.03)
+        for y in (-1.7, 1.7):
+            k.cyl(0.55, 1.8, (sx * 1.15, y, 0.9), "#64748b", sides=16)
 
 
 BUILDERS = {name: fn for name, fn in globals().items() if callable(fn) and name in (
@@ -711,7 +1109,9 @@ BUILDERS = {name: fn for name, fn in globals().items() if callable(fn) and name 
     "rocking_chair shelf_photo sandbox slide jungle_gym exam_bed medical_cabinet maze_door maze_slab door_leaf "
     "statue_broken puddle fallen_slab map_paper map_stack map_pile pizza_box_open finish_ribbon "
     "gold_coin balloon lantern umbrella trophy magic_book samosa laddu teapot kite alarm_clock dragon_egg "
-    "bucket mirror piggy_bank").split()}
+    "bucket mirror piggy_bank shoe bag key crown glasses hat pillow candle ice_cream mango banana roti torch "
+    "letter bottle soap pencil cup whistle broom cake fridge bell car boat well ladder suitcase gift_box fan "
+    "radio drum scale pot scooter sofa dog cat cow goat duck dragon whale robot ghost scarecrow chicken elephant").split()}
 
 
 def build(name, parent=None):

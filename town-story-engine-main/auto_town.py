@@ -1303,6 +1303,78 @@ def _auto_heal_plan(plan: dict) -> None:
                     break
             if not resolved:
                 b.setdefault("not_shown", {})[word] = "story context"
+        # Guarantee EVERY named physical object/animal in narration appears visually in the 3D scene
+        _TEXT_PROP_MAP = {
+            "coin": "gold_coin", "coins": "gold_coin", "rupee": "gold_coin",
+            "balloon": "balloon", "balloons": "balloon", "lantern": "lantern", "lanterns": "lantern",
+            "umbrella": "umbrella", "trophy": "trophy", "book": "magic_book", "diary": "magic_book",
+            "samosa": "samosa", "samosas": "samosa", "laddu": "laddu", "laddoo": "laddu",
+            "teapot": "teapot", "kettle": "teapot", "kite": "kite", "clock": "alarm_clock",
+            "watch": "alarm_clock", "egg": "dragon_egg", "bucket": "bucket", "mirror": "mirror",
+            "piggy": "piggy_bank", "shoe": "shoe", "shoes": "shoe", "slipper": "shoe",
+            "slippers": "shoe", "chappal": "shoe", "bag": "bag", "backpack": "bag",
+            "key": "key", "keys": "key", "crown": "crown", "glasses": "glasses",
+            "spectacles": "glasses", "hat": "hat", "cap": "hat", "pillow": "pillow",
+            "candle": "candle", "ice cream": "ice_cream", "mango": "mango", "banana": "banana",
+            "roti": "roti", "chapati": "roti", "torch": "torch", "flashlight": "torch",
+            "letter": "letter", "envelope": "letter", "bottle": "bottle", "soap": "soap",
+            "pencil": "pencil", "cup": "cup", "mug": "mug", "whistle": "whistle",
+            "broom": "broom", "cake": "cake", "fridge": "fridge", "refrigerator": "fridge",
+            "bell": "bell", "car": "car", "boat": "boat", "well": "well",
+            "ladder": "ladder", "suitcase": "suitcase", "gift": "gift_box", "present": "gift_box",
+            "fan": "fan", "radio": "radio", "drum": "drum", "scale": "scale",
+            "pot": "pot", "scooter": "scooter", "sofa": "sofa", "couch": "sofa",
+            "dog": "dog", "puppy": "dog", "cat": "cat", "kitten": "cat",
+            "cow": "cow", "goat": "goat", "duck": "duck", "bird": "duck",
+            "dragon": "dragon", "whale": "whale", "robot": "robot", "ghost": "ghost",
+            "scarecrow": "scarecrow", "chicken": "chicken", "hen": "chicken", "elephant": "elephant",
+            "bike": "bike", "bicycle": "bike", "skateboard": "skateboard", "football": "soccer_ball",
+            "ticket": "ticket", "cookie": "cookie", "pizza": "pizza_slice", "knife": "knife",
+            "controller": "controller", "microphone": "microphone", "camera": "camera", "phone": "phone",
+        }
+        txt_l = str(b.get("text", "")).lower()
+        existing_props = {
+            str(p.get("prop") or "").lower()
+            for p in (b.get("props") or [])
+            if isinstance(p, dict)
+        }
+        existing_held = {
+            str(d.get("item") or "").lower()
+            for d in do_list
+            if isinstance(d, dict) and str(d.get("do", "")).lower() in ("hold", "give", "eat", "photo", "draw")
+        }
+        hero_holds = any(
+            isinstance(d, dict)
+            and str(d.get("who", hero)).lower() == hero
+            and str(d.get("do", "")).lower() in ("hold", "give", "eat", "selfie", "photo", "draw")
+            for d in do_list
+        )
+        added_auto = 0
+        for kw in sorted(_TEXT_PROP_MAP.keys(), key=len, reverse=True):
+            if added_auto >= 2:
+                break
+            if re.search(rf"\b{re.escape(kw)}\b", txt_l):
+                pr_name = _TEXT_PROP_MAP[kw]
+                if pr_name in existing_props or pr_name in existing_held or pr_name not in propinfo.PROPS:
+                    continue
+                if pr_name in hand_props and not hero_holds:
+                    do_list.append({"who": hero, "do": "hold", "item": pr_name, "at": "w1"})
+                    existing_held.add(pr_name)
+                    hero_holds = True
+                elif pr_name in ("camera", "phone"):
+                    do_list.append({"who": hero, "do": "hold", "item": pr_name, "at": "w1"})
+                    existing_held.add(pr_name)
+                else:
+                    px_off = round(max(-7.5, min(7.5, hx + (1.8 if hx <= 0 else -1.8) + added_auto * 1.4)), 2)
+                    b.setdefault("props", []).append({
+                        "prop": pr_name,
+                        "pos": [px_off, round(min(3.5, hy + 0.6), 2), 0.12],
+                        "scale": 1.35 if pr_name in hand_props else 1.15,
+                        "name": pr_name,
+                    })
+                    existing_props.add(pr_name)
+                added_auto += 1
+
         # Guard against two mutually-exclusive set: requirements in one beat overwriting each other
         for word_rem, _need_rem in picture_check.check_beat(b)[0]:
             b.setdefault("not_shown", {})[word_rem] = "staged alternate location"

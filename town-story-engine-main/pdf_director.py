@@ -58,6 +58,12 @@ VALID_PROPS = (
     "ticket", "lamp", "lamp_broken", "mailbag", "console", "cereal_bowl", "plates_broken",
     "gold_coin", "balloon", "lantern", "umbrella", "trophy", "magic_book", "samosa",
     "laddu", "teapot", "kite", "alarm_clock", "dragon_egg", "bucket", "mirror", "piggy_bank",
+    "shoe", "bag", "key", "crown", "glasses", "hat", "pillow", "candle", "ice_cream",
+    "mango", "banana", "roti", "torch", "letter", "bottle", "soap", "pencil", "cup",
+    "whistle", "broom", "cake", "fridge", "bell", "car", "boat", "well", "ladder",
+    "suitcase", "gift_box", "fan", "radio", "drum", "scale", "pot", "scooter", "sofa",
+    "dog", "cat", "cow", "goat", "duck", "dragon", "whale", "robot", "ghost", "scarecrow",
+    "chicken", "elephant",
 )
 
 VALID_DO = (
@@ -77,7 +83,9 @@ HAND_PROPS = (
     "marker", "mug", "oven_mitt", "phone", "pizza_box", "pizza_box_open",
     "pizza_slice", "pool_noodle", "remote", "soda", "ticket", "toothbrush", "tray",
     "gold_coin", "balloon", "lantern", "umbrella", "trophy", "magic_book", "samosa",
-    "laddu", "teapot", "kite",
+    "laddu", "teapot", "kite", "shoe", "bag", "key", "crown", "glasses", "hat",
+    "pillow", "candle", "ice_cream", "mango", "banana", "roti", "torch", "letter",
+    "bottle", "soap", "pencil", "cup", "whistle", "broom",
 )
 
 VALID_FACES = (
@@ -556,17 +564,23 @@ Return pure JSON matching:
 
     raw = _call_gemini_json(client, types, system_prompt, script_id)
 
-    # Guarantee >= 340 spoken EN words and balanced 280-385 HI words (~95-115s at 1.0x speed)
-    for _pass in range(2):
+    # Guarantee >= 355 spoken EN words and balanced 280-385 HI words (~95-115s at 1.0x speed)
+    for _pass in range(3):
         beats_chk = raw.get("beats") or []
         en_wc = sum(len(str(b.get("text", "")).split()) for b in beats_chk)
         hi_wc = sum(len(str(b.get("hi", "")).split()) for b in beats_chk)
-        if en_wc >= 340 and 275 <= hi_wc <= 390 and len(beats_chk) >= 28:
+        if en_wc >= 355 and 275 <= hi_wc <= 390 and len(beats_chk) >= 28:
             break
         print(f"[pdf_director] Adjusting pace/word count (en={en_wc}, hi={hi_wc}, beats={len(beats_chk)})...", flush=True)
+        extra_note = (
+            "\nNOTE: This source script is short — expand the characters' physical reactions, "
+            "bystander gasps, suspenseful build-up around the town rule, and twist reveal across "
+            "35-38 beats so spoken English reaches 365-420 words (~95-115s) WITHOUT filler.\n"
+            if en_wc < 355 else ""
+        )
         expand_prompt = f"""Your previous JSON for PDF script #{entry['id']} ("{entry['title']}") had {en_wc} English words and {hi_wc} Hindi words across {len(beats_chk)} beats.
-Keep ALL exact story events, planted clue, twist, and ending from the PDF script.
-TARGET: 34-38 beats, 360-420 English words (<= 14 words per beat), and STRICTLY 300-355 punchy conversational Hindi words (so both English and Hindi finish smoothly in ~95-115 seconds at 1.0x speed).
+Keep ALL exact story events, planted clue, twist, and ending from the PDF script.{extra_note}
+TARGET: 34-38 beats, 365-420 English words (<= 14 words per beat), and STRICTLY 300-355 punchy conversational Hindi words (so both English and Hindi finish smoothly in ~95-115 seconds at 1.0x speed).
 Return the complete updated JSON in the exact same schema.
 
 ORIGINAL PDF SCRIPT:

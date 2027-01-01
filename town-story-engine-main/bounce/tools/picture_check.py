@@ -17,22 +17,49 @@ sys.path.insert(0, os.path.join(HERE, "..", "core"))
 import propinfo  # noqa: E402
 RENDERABLE_HELD = set(propinfo.HAND)            # hand items the renderer builds (proplib + phone/camera)
 
+_PROP_ALIASES = {
+    "gold_coin": ("coin", "coins", "rupee"),
+    "shoe": ("shoes", "slipper", "slippers", "chappal"),
+    "laddu": ("laddoo",),
+    "teapot": ("kettle", "chai"),
+    "bike": ("bicycle",),
+    "bag": ("backpack", "schoolbag"),
+    "letter": ("envelope", "note"),
+    "glasses": ("spectacles", "specs"),
+    "torch": ("flashlight",),
+    "roti": ("chapati",),
+    "fridge": ("refrigerator",),
+    "alarm_clock": ("clock", "alarm"),
+    "gift_box": ("gift", "present"),
+    "duck": ("bird",),
+    "pizza_slice": ("pizza",),
+    "soccer_ball": ("football", "ball"),
+}
+
 
 def _evidence(b):
     ev = set()
     ev.add("set:" + b.get("set", ""))
     for p in b.get("props", []):
         for nm in {p.get("name"), p.get("prop")} - {None}:
-            ev.add("prop:" + nm.lower())
+            nl = nm.lower()
+            ev.add("prop:" + nl)
+            for al in _PROP_ALIASES.get(nl, ()):
+                ev.add("prop:" + al)
             if p.get("prop") or p.get("kind") == "model" or p.get("model"):
-                ev.add("model:" + nm.lower())
+                ev.add("model:" + nl)
+                for al in _PROP_ALIASES.get(nl, ()):
+                    ev.add("model:" + al)
         if p.get("prop") in ("homework", "homework_desk"):
             ev.add("prop:homework")
     for d in b.get("do", []):
         v = d.get("do")
         ev.add("verb:" + str(v))
         if v == "hold":
-            ev.add("held:" + d.get("item", "phone"))
+            it = d.get("item", "phone")
+            ev.add("held:" + it)
+            for al in _PROP_ALIASES.get(it, ()):
+                ev.add("held:" + al)
             ev.add("held:*")
         if v == "selfie":
             ev.add("held:phone")
