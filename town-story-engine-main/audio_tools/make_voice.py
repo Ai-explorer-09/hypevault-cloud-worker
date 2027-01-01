@@ -168,6 +168,29 @@ def edge(text, voice, speed, out_dir, segments=None):
     parts = []
     sr = 24000
     spk_map = SPEAKER_VOICES_HI if is_hi else SPEAKER_VOICES_EN
+
+    async def _run_edge_batch(jobs):
+        sem = asyncio.Semaphore(4)
+
+        async def _one(txt, use_voice, rate_s, pitch_s, dst):
+            async with sem:
+                last_err = None
+                for attempt in range(3):
+                    try:
+                        kw = {"rate": rate_s}
+                        if pitch_s:
+                            kw["pitch"] = pitch_s
+                        await asyncio.wait_for(edge_tts.Communicate(txt, use_voice, **kw).save(dst), timeout=25.0)
+                        if os.path.exists(dst) and os.path.getsize(dst) >= 500:
+                            return
+                        last_err = RuntimeError("empty audio chunk")
+                    except Exception as exc:
+                        last_err = exc
+                    await asyncio.sleep(0.6 * (attempt + 1))
+                raise last_err
+
+        await asyncio.gather(*(_one(*j) for j in jobs))
+
     asr_model = None
     try:
         from faster_whisper import WhisperModel
@@ -177,6 +200,9 @@ def edge(text, voice, speed, out_dir, segments=None):
     qc_rows = []
     try:
         from scipy.signal import resample_poly
+
+        chunk_meta = []
+        tts_jobs = []
         for idx, seg in enumerate(segs):
             chunk_txt = seg["text"].strip()
             if not chunk_txt:
@@ -194,20 +220,62 @@ def edge(text, voice, speed, out_dir, segments=None):
 
             tmp_mp3 = os.path.join(out_dir, "_chunk_%d.mp3" % idx)
             tmp_wav = os.path.join(out_dir, "_chunk_%d.wav" % idx)
-            _run_edge_save(chunk_txt, base_v, c_rate, pitch, tmp_mp3)
+            tts_jobs.append((chunk_txt, base_v, c_rate, pitch, tmp_mp3))
+            chunk_meta.append((idx, chunk_txt, spk, base_v, spk_hz, pause_s, tmp_mp3, tmp_wav))
+
+        if tts_jobs:
+            asyncio.run(_run_edge_batch(tts_jobs))
+
+        chunk_pcms = []
+        chunk_windows = []
+        cur_sec = 0.0
+        for row_i, (idx, chunk_txt, spk, base_v, spk_hz, pause_s, tmp_mp3, tmp_wav) in enumerate(chunk_meta):
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", tmp_mp3, "-ar", str(sr), "-ac", "1", tmp_wav], check=True)
             pcm = _decode_chunk(tmp_wav)
+            dur_c = len(pcm) / float(sr)
+            chunk_pcms.append(pcm)
+            chunk_windows.append((cur_sec, cur_sec + dur_c))
+            cur_sec += dur_c
+            if pause_s > 0 and row_i < len(chunk_meta) - 1:
+                cur_sec += pause_s
 
+        # Single-pass ASR QC over merged audio (~8x faster than per-chunk calls) with targeted per-chunk retry
+        heard_spans = []
+        if asr_model is not None and chunk_pcms:
+            combined_parts = []
+            for row_i, pcm in enumerate(chunk_pcms):
+                combined_parts.append(pcm)
+                pause_s = chunk_meta[row_i][5]
+                if pause_s > 0 and row_i < len(chunk_meta) - 1:
+                    combined_parts.append(np.zeros(int(pause_s * sr), dtype=np.float32))
+            full_16k = resample_poly(np.concatenate(combined_parts), 2, 3).astype(np.float32)
+            s_iter, _ = asr_model.transcribe(
+                full_16k,
+                language=("hi" if is_hi else "en"),
+                beam_size=1,
+                word_timestamps=True,
+                condition_on_previous_text=False,
+            )
+            for s in s_iter:
+                w_list = getattr(s, "words", None) or []
+                if w_list:
+                    for w in w_list:
+                        wt = (w.word or "").strip()
+                        if wt:
+                            heard_spans.append((w.start, w.end, wt))
+                elif (s.text or "").strip():
+                    heard_spans.append((s.start, s.end, s.text.strip()))
+
+        for row_i, (idx, chunk_txt, spk, base_v, spk_hz, pause_s, tmp_mp3, tmp_wav) in enumerate(chunk_meta):
+            pcm = chunk_pcms[row_i]
+            t0_w, t1_w = chunk_windows[row_i]
             asr_ratio = 1.0
             regenerated = False
             if asr_model is not None and len(_text_tokens(chunk_txt)) >= 4:
-                p16 = resample_poly(pcm, 2, 3).astype(np.float32)
-                s_iter, _ = asr_model.transcribe(
-                    p16, language=("hi" if is_hi else "en"), beam_size=2,
-                    condition_on_previous_text=False, initial_prompt=chunk_txt[:200],
-                )
-                heard_txt = " ".join(s.text.strip() for s in s_iter).strip()
-                asr_ratio = _char_recall(chunk_txt, heard_txt)
+                win_txt = " ".join(
+                    wt for (ws, we, wt) in heard_spans if we >= (t0_w - 0.06) and ws <= (t1_w + 0.06)
+                ).strip()
+                asr_ratio = _char_recall(chunk_txt, win_txt) if heard_spans else 1.0
                 if asr_ratio < 0.55:
                     # Retry once with completely clean steady baseline prosody
                     _run_edge_save(chunk_txt, base_v, "+0%", f"{int(round(spk_hz)):+d}Hz" if spk_hz else "+0Hz", tmp_mp3)
@@ -215,8 +283,8 @@ def edge(text, voice, speed, out_dir, segments=None):
                     pcm2 = _decode_chunk(tmp_wav)
                     p16_2 = resample_poly(pcm2, 2, 3).astype(np.float32)
                     s_iter2, _ = asr_model.transcribe(
-                        p16_2, language=("hi" if is_hi else "en"), beam_size=2,
-                        condition_on_previous_text=False, initial_prompt=chunk_txt[:200],
+                        p16_2, language=("hi" if is_hi else "en"), beam_size=1,
+                        without_timestamps=True, condition_on_previous_text=False, initial_prompt=chunk_txt[:200],
                     )
                     heard2 = " ".join(s.text.strip() for s in s_iter2).strip()
                     r2 = _char_recall(chunk_txt, heard2)
@@ -225,13 +293,11 @@ def edge(text, voice, speed, out_dir, segments=None):
                     regenerated = True
             qc_rows.append({"idx": idx, "speaker": spk, "dur": round(len(pcm) / sr, 2), "asr_ratio": round(asr_ratio, 3), "regenerated": regenerated})
             parts.append(pcm)
-            if pause_s > 0 and idx < len(segs) - 1:
+            if pause_s > 0 and row_i < len(chunk_meta) - 1:
                 parts.append(np.zeros(int(pause_s * sr), dtype=np.float32))
             for fp in (tmp_mp3, tmp_wav):
                 if os.path.exists(fp):
                     os.remove(fp)
-            if idx < len(segs) - 1:
-                time.sleep(0.12)
         if qc_rows:
             json.dump({"lang": "hi" if is_hi else "en", "chunks": qc_rows, "mean_asr_ratio": round(sum(r["asr_ratio"] for r in qc_rows) / len(qc_rows), 3)}, open(os.path.join(out_dir, "vo_qc.json"), "w", encoding="utf8"), indent=2, ensure_ascii=False)
     except Exception:

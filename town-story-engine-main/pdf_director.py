@@ -197,11 +197,26 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
             yaw = float(coords[2]) if len(coords) > 2 else 0.0
         except Exception:
             x, y, yaw = (len(place) - 1) * 4.0, 0.0, 0.0
-        # Keep actors cleanly separated and inside open stage bounds
+        # Keep actors cleanly separated and inside open stage bounds without oscillating loops
         x = max(-10.0, min(10.0, x))
         y = max(-3.5, min(4.5, y))
-        while any(abs(x - ox) < 2.8 and abs(y - oy) < 2.2 for ox, oy in used_xy):
-            x += 3.2 if x <= 4.0 else -3.5
+        if any(abs(x - ox) < 2.8 and abs(y - oy) < 2.2 for ox, oy in used_xy):
+            placed_xy = None
+            for dy in (0.0, 2.3, -2.3):
+                cy = max(-3.5, min(4.5, y + dy))
+                for dx in (0.0, 3.2, -3.2, 6.4, -6.4, 9.6, -9.6, 12.8, -12.8):
+                    cx = max(-10.0, min(10.0, x + dx))
+                    if not any(abs(cx - ox) < 2.8 and abs(cy - oy) < 2.2 for ox, oy in used_xy):
+                        placed_xy = (cx, cy)
+                        break
+                if placed_xy is not None:
+                    break
+            if placed_xy is None:
+                fallback_xs = (-9.0, -5.0, -1.0, 3.0, 7.0)
+                x = fallback_xs[len(used_xy) % len(fallback_xs)]
+                y = min(4.5, 0.5 + (len(used_xy) // 2) * 2.3)
+            else:
+                x, y = placed_xy
         used_xy.append((x, y))
         place[str(actor).lower()] = [round(x, 2), round(y, 2), round(yaw, 1)]
     if not place:
@@ -324,9 +339,20 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
             az = -az if az != 0 else 20.0
         prev_sig = (sz, ht, round(az / 15))
         default_mv = "push" if (is_climax or si == 0) else "hold"
-        mv = sh.get("move", default_mv)
-        if mv == "whip" and not (has_phys_impact or is_move_beat):
+        raw_mv = sh.get("move", default_mv)
+        if not isinstance(raw_mv, str):
+            raise ValueError(f"Beat {idx} shot {si}: unsupported camera move {raw_mv!r}; expected 'push', 'pull', 'orbit', 'hold', or 'follow'.")
+        mv = raw_mv.strip().lower()
+        follow_from_move = False
+        whip_from_move = False
+        if mv == "follow":
             mv = "push"
+            follow_from_move = True
+        elif mv == "whip":
+            whip_from_move = has_phys_impact or is_move_beat
+            mv = "push"
+        elif mv not in ("push", "pull", "orbit", "hold"):
+            raise ValueError(f"Beat {idx} shot {si}: unsupported camera move {raw_mv!r}; expected 'push', 'pull', 'orbit', 'hold', or 'follow'.")
         entry_sh: dict[str, Any] = {
             "on": on,
             "size": sz,
@@ -342,7 +368,8 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
             entry_sh["amount"] = float(sh["amount"])
         elif mv == "push":
             entry_sh["amount"] = 0.16
-        if sh.get("follow") or (is_move_beat and si == 0):
+        is_prop_shot = isinstance(on, str) and on.startswith("prop:")
+        if not is_prop_shot and (sh.get("follow") or follow_from_move or (is_move_beat and si == 0)):
             entry_sh["follow"] = True
         if sh.get("kick"):
             entry_sh["kick"] = sh["kick"]
@@ -364,6 +391,8 @@ def _clean_beat(b: dict[str, Any], idx: int, prev_set: str | None, total: int, a
                 entry_sh["on"] = actor_names[1]
         if sz == "close" and "shake" not in entry_sh and "dutch" not in entry_sh and is_climax:
             entry_sh["handheld"] = True
+        if whip_from_move and not sh.get("type"):
+            entry_sh["type"] = "whip"
         if sh.get("type") in ("whip", "ots"):
             entry_sh["type"] = sh["type"]
             if sh["type"] == "ots" and sh.get("over") in place and sh.get("over") != on:
@@ -555,7 +584,7 @@ Return pure JSON matching:
       "place": {{"char_key": [x, y, yaw]}},
       "props": [{{"prop": "prop_name", "pos": [x, y, z], "scale": 1.3, "name": "label"}}],
       "do": [{{"who": "char_key", "do": "action", "face": "face_name", "at": "w0"}}],
-      "shots": [{{"on": "char_key", "size": "wide|medium|close|xclose", "height": "ground|chest|high", "az": -25, "move": "push|pull|orbit", "follow": false, "at": 0}}],
+      "shots": [{{"on": "char_key", "size": "wide|medium|close|xclose", "height": "ground|chest|high", "az": -25, "move": "push|pull|orbit|hold", "follow": false, "at": 0}}],
       "music_drop": false,
       "sfx": [["whoosh", "w0", 0.6]]
     }}

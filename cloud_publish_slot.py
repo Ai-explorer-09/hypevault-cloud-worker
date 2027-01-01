@@ -17,10 +17,12 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 from config import IST, PROJECT_DIR, append_history, ensure_dirs, sanitize_error
 from telegram_notifier import send_telegram
@@ -90,6 +92,17 @@ def _advance_past_skipped(sid: int, lang: str, skipped: set[tuple[int, str]], ma
 
 def _save_state(st: dict) -> None:
     STATE_PATH.write_text(json.dumps(st, indent=2, ensure_ascii=False), encoding="utf8")
+
+
+def _persist_state_to_drive(files: list[str] | None = None) -> None:
+    """Best-effort immediate Drive sync of failure/quarantine state so later timeouts don't drop it."""
+    if os.environ.get("HV_SKIP_DRIVE_SYNC") == "1":
+        return
+    try:
+        from drive_state_sync import push_private_state
+        push_private_state(files or ["pdf_scripts_state.json"])
+    except Exception as exc:
+        print(f"[cloud stage] State sync warn: {exc}", flush=True)
 
 
 def _detect_lang_for_prepare() -> str:
@@ -278,7 +291,18 @@ def cmd_stage_next(
 
     chosen = None
     last_err = ""
-    for sid, lang in missing[:3]:
+    stage_t0 = time.monotonic()
+    per_candidate_timeout = int(os.environ.get("HV_STAGE_CANDIDATE_TIMEOUT", "1200"))
+    stage_window_budget = int(os.environ.get("HV_STAGE_WINDOW_BUDGET", "1800"))
+    for cand_idx, (sid, lang) in enumerate(missing[:3]):
+        elapsed_total = time.monotonic() - stage_t0
+        if cand_idx > 0 and elapsed_total > stage_window_budget:
+            print(
+                f"[cloud stage] Staging budget reached ({elapsed_total:.0f}s > {stage_window_budget}s); "
+                "stopping candidate retries cleanly so state persists.",
+                flush=True,
+            )
+            break
         clip_base = f"pdf_{sid:02d}"
         target_name = f"{clip_base}_hi" if lang == "hi" else clip_base
         cmd = [
@@ -299,13 +323,35 @@ def cmd_stage_next(
         ]
         print(f"[cloud stage] Staging PDF #{sid} ({lang.upper()}) -> {target_name}", flush=True)
         try:
-            subprocess.run(cmd, cwd=str(ENGINE_DIR), check=True)
+            subprocess.run(
+                cmd,
+                cwd=str(ENGINE_DIR),
+                env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                timeout=per_candidate_timeout,
+                check=True,
+            )
             chosen = (sid, lang, clip_base, target_name)
+            state["consecutive_buffer_failures"] = 0
+            _save_state(state)
+            _persist_state_to_drive(["pdf_scripts_state.json"])
             break
+        except subprocess.TimeoutExpired:
+            last_err = f"candidate timed out after {per_candidate_timeout}s"
+            print(f"[cloud stage] Staging PDF #{sid} ({lang.upper()}) timed out ({last_err}); trying next candidate...", flush=True)
+            quarantined = _record_script_failure(state, sid, lang, f"stage timeout: {last_err}", threshold=3)
+            _persist_state_to_drive(["pdf_scripts_state.json"])
+            if quarantined:
+                try:
+                    send_telegram(f"⏭️ Quarantined PDF #{sid} ({lang.upper()}) after repeated staging timeout so queue stays moving.")
+                except Exception:
+                    pass
+            shutil.rmtree(ENGINE_DIR / "bounce" / "clips" / clip_base, ignore_errors=True)
+            shutil.rmtree(ENGINE_DIR / "bounce" / "clips" / target_name, ignore_errors=True)
         except Exception as exc:
             last_err = str(exc)
             print(f"[cloud stage] Staging PDF #{sid} ({lang.upper()}) failed ({last_err}); trying next candidate...", flush=True)
             quarantined = _record_script_failure(state, sid, lang, f"stage failed: {last_err}", threshold=2)
+            _persist_state_to_drive(["pdf_scripts_state.json"])
             if quarantined:
                 try:
                     send_telegram(f"⏭️ Quarantined PDF #{sid} ({lang.upper()}) after repeated staging failure so queue stays moving.")

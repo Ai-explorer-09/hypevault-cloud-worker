@@ -1112,6 +1112,29 @@ def _build_voice_segments(beats: list[dict], key: str) -> list[dict]:
     return segs
 
 
+def _find_clear_xy(
+    px: float,
+    py: float,
+    used_pts: list[tuple[float, float]],
+    min_dx: float = 3.4,
+    min_dy: float = 2.0,
+    x_bounds: tuple[float, float] = (-9.0, 9.0),
+    y_bounds: tuple[float, float] = (-2.5, 2.2),
+) -> tuple[float, float]:
+    """Return bounded non-overlapping (x, y) coordinates without oscillating while loops."""
+    x0 = max(x_bounds[0], min(x_bounds[1], px))
+    y0 = max(y_bounds[0], min(y_bounds[1], py))
+    if not any(abs(x0 - ux) < min_dx and abs(y0 - uy) < min_dy for ux, uy in used_pts):
+        return x0, y0
+    for dy in (0.0, min_dy + 0.3, -(min_dy + 0.3)):
+        cy = max(y_bounds[0], min(y_bounds[1], y0 + dy))
+        for dx in (0.0, 3.6, -3.6, 7.2, -7.2, 10.8, -10.8, 14.4, -14.4):
+            cx = max(x_bounds[0], min(x_bounds[1], x0 + dx))
+            if not any(abs(cx - ux) < min_dx and abs(cy - uy) < min_dy for ux, uy in used_pts):
+                return cx, cy
+    return x0, y0
+
+
 def _auto_heal_plan(plan: dict) -> None:
     """Deterministically resolve physical-action, picture-evidence, and look direction issues before check."""
     sys.path.insert(0, str(ROOT / "bounce" / "core"))
@@ -1135,15 +1158,15 @@ def _auto_heal_plan(plan: dict) -> None:
                     px, py = prev_end_coords[ak][0], min(2.2, max(-2.5, prev_end_coords[ak][1]))
                 else:
                     px, py = -4.2 + ai * (8.4 / max(1, len(actors) - 1)), 0.5 if ai % 2 == 0 else 1.8
-                while any(abs(px - ux) < 2.8 and abs(py - uy) < 2.0 for ux, uy in used_pts):
-                    px += 3.0 if px <= 3.5 else -3.2
+                px, py = _find_clear_xy(px, py, used_pts)
                 used_pts.append((px, py))
                 kept[ak] = [round(max(-9.0, min(9.0, px)), 2), round(py, 2), 0.0]
             place = b["place"] = kept
         elif len(actors) == 1:
             place[actors[0]] = [0.0, 0.5, 0.0]
         else:
-            xs = [-4.2 + i * (8.4 / max(1, len(actors) - 1)) for i in range(len(actors))]
+            span_w = min(12.0, 3.6 * (len(actors) - 1))
+            xs = [-span_w / 2.0 + i * (span_w / max(1, len(actors) - 1)) for i in range(len(actors))]
             for ai, ak in enumerate(actors):
                 place[ak] = [round(xs[ai], 2), 0.5 if ai % 2 == 0 else 1.8, 0.0]
         hero = actors[0]
@@ -1188,8 +1211,9 @@ def _auto_heal_plan(plan: dict) -> None:
                 dx_clamped = max(-1.2, min(1.2, tx - sx))
                 tx = sx + dx_clamped
                 for ok, ov in place.items():
-                    if ok != w_who and math.hypot(tx - ov[0], ty - ov[1]) < 3.4:
-                        tx = sx + (-1.2 if ov[0] >= sx else 1.2)
+                    if ok != w_who and math.hypot(tx - ov[0], ty - ov[1]) < 3.6:
+                        tx_away = sx + (-1.2 if ov[0] >= sx else 1.2)
+                        tx = sx if any(k2 != w_who and math.hypot(tx_away - v2[0], ty - v2[1]) < 3.4 for k2, v2 in place.items()) else tx_away
                         ty = min(4.2, sy + 2.2)
                 d_item["to"] = [round(max(-9.5, min(9.5, tx)), 2), round(max(-3.5, min(4.2, ty)), 2)]
                 dx_w = d_item["to"][0] - sx
@@ -1457,21 +1481,24 @@ def _heal_cuts_and_cameras(clip_dir: Path) -> None:
     pp.write_text(json.dumps(plan, indent=2, ensure_ascii=False), encoding="utf8")
 
     # Multi-pass verification: inspect built scenes with shot_check + collisions and auto-correct EDGE/TINY/BACK/BLOCK/PROP
+    dirty_beats = set(range(len(beats)))
     for _heal_iter in range(5):
         pl_obj = plan_story.Plan(str(clip_dir))
+        next_dirty: set[int] = set()
         changed = False
         for i, b in enumerate(beats):
-            if i >= len(pl_obj.p["beats"]):
-                break
+            if i not in dirty_beats or i >= len(pl_obj.p["beats"]):
+                continue
             sc = plan_story.build_beat(pl_obj, i)
             msgs = shot_check.check(sc)
             colls = sc.collisions()
             if colls:
                 changed = True
+                next_dirty.add(i)
                 place = b.get("place") or {"hero": [0.0, 0.5, 0.0]}
                 aks = list(place.keys())
                 for ai, ak in enumerate(aks):
-                    place[ak] = [round(-5.0 + ai * (10.0 / max(1, len(aks) - 1)), 2), 0.5 if ai % 2 == 0 else 2.2, 0.0]
+                    place[ak] = [round(-6.0 + ai * (12.0 / max(1, len(aks) - 1)), 2), 0.5 if ai % 2 == 0 else 2.2, 0.0]
                 for d_it in b.get("do") or []:
                     if isinstance(d_it, dict) and d_it.get("do") in ("walk", "run", "scurry", "carry", "ride"):
                         w_who = d_it.get("who", aks[0])
@@ -1480,6 +1507,7 @@ def _heal_cuts_and_cameras(clip_dir: Path) -> None:
             if not msgs:
                 continue
             changed = True
+            next_dirty.add(i)
             block_az_try = (-28.0, 28.0, -35.0, 35.0, 0.0)[_heal_iter % 5]
             for m in msgs:
                 if "PROP:" in m:
@@ -1514,7 +1542,50 @@ def _heal_cuts_and_cameras(clip_dir: Path) -> None:
             b["shots"].sort(key=lambda x: float(x.get("at", 0.0)))
         if not changed:
             break
+        dirty_beats = next_dirty
         pp.write_text(json.dumps(plan, indent=2, ensure_ascii=False), encoding="utf8")
+
+
+def validate_storyboard_cameras(plan: dict) -> None:
+    """Validate and normalize all camera shots in `plan` BEFORE expensive voice/ASR processing."""
+    cam_dir = str(ROOT / "bounce" / "camera")
+    if cam_dir not in sys.path:
+        sys.path.insert(0, cam_dir)
+    import shots as C  # noqa: E402
+
+    valid_sizes = {"wide", "medium", "close", "xclose", "group"}
+    valid_heights = {"chest", "ground", "high", "top", "shoulder"}
+    for bi, b in enumerate(plan.get("beats") or []):
+        place = b.get("place") or {}
+        prop_names = {
+            (pr.get("name") or pr.get("prop") or "").lower()
+            for pr in (b.get("props") or [])
+            if isinstance(pr, dict)
+        }
+        prop_names |= {
+            (pr.get("prop") or "").lower()
+            for pr in (b.get("props") or [])
+            if isinstance(pr, dict)
+        }
+        for si, sh in enumerate(b.get("shots") or []):
+            if not isinstance(sh, dict):
+                raise ValueError(f"Beat {bi} shot {si}: expected dict, got {type(sh).__name__}")
+            mv, fl = C.normalize_move(sh.get("move", "push"), bool(sh.get("follow", False)))
+            sh["move"] = mv
+            on = sh.get("on")
+            is_prop = isinstance(on, str) and on.startswith("prop:")
+            if not is_prop and fl:
+                sh["follow"] = True
+            sz = sh.get("size", "medium")
+            if isinstance(sz, str) and sz not in valid_sizes:
+                raise ValueError(f"Beat {bi} shot {si}: unsupported camera size {sz!r}")
+            ht = sh.get("height", "chest")
+            if isinstance(ht, str) and ht not in valid_heights:
+                raise ValueError(f"Beat {bi} shot {si}: unsupported camera height {ht!r}")
+            if is_prop and on[5:].lower() not in prop_names:
+                raise ValueError(f"Beat {bi} shot {si}: camera target {on!r} not in beat props {sorted(prop_names)}")
+            elif isinstance(on, str) and not is_prop and on not in place:
+                raise ValueError(f"Beat {bi} shot {si}: camera target actor {on!r} not in beat place {list(place.keys())}")
 
 
 def _stage_clip(clip_name: str, story: dict) -> Path:
@@ -1533,6 +1604,7 @@ def _stage_clip(clip_name: str, story: dict) -> Path:
         "beats": en_beats,
     }
     _auto_heal_plan(plan)
+    validate_storyboard_cameras(plan)
     (clip_dir / "script.txt").write_text(" ".join(b["text"] for b in en_beats), encoding="utf8")
     (clip_dir / "voice_segments.json").write_text(
         json.dumps(_build_voice_segments(story["beats"], "text"), indent=2, ensure_ascii=False),
@@ -1609,10 +1681,12 @@ def run_town_pipeline(
     clip_name = re.sub(r"[^a-z0-9_]", "_", (name or f"{story['slug']}_{stamp}").lower())[:36]
     clip_dir = _stage_clip(clip_name, story)
 
+    child_env = {**os.environ, "PYTHONUNBUFFERED": "1"}
     print(f"[town-story-engine] Voice + timings for '{clip_name}'...", flush=True)
     subprocess.run(
-        [sys.executable, str(ROOT / "make_video.py"), "voice", clip_name, "--target", str(target_sec)],
+        [sys.executable, "-u", str(ROOT / "make_video.py"), "voice", clip_name, "--target", str(target_sec)],
         cwd=str(ROOT),
+        env=child_env,
         check=True,
     )
     en_tm = json.loads((clip_dir / "timings.json").read_text(encoding="utf8"))
@@ -1636,7 +1710,12 @@ def run_town_pipeline(
 
     print(f"[town-story-engine] Healing camera cuts + checking staging + physical actions...", flush=True)
     _heal_cuts_and_cameras(clip_dir)
-    subprocess.run([sys.executable, str(ROOT / "make_video.py"), "check", clip_name], cwd=str(ROOT), check=True)
+    subprocess.run(
+        [sys.executable, "-u", str(ROOT / "make_video.py"), "check", clip_name],
+        cwd=str(ROOT),
+        env=child_env,
+        check=True,
+    )
 
     render_cmd = "final" if quality == "final" else "preview"
     outputs: dict[str, str] = {"title": story["title"], "hi_title": story.get("hi_title", story["title"])}
@@ -1655,7 +1734,12 @@ def run_town_pipeline(
             encoding="utf8",
         )
         print(f"[town-story-engine] Dubbing '{hi_name}' in Hindi...", flush=True)
-        subprocess.run([sys.executable, str(ROOT / "make_video.py"), "dub", hi_name], cwd=str(ROOT), check=True)
+        subprocess.run(
+            [sys.executable, "-u", str(ROOT / "make_video.py"), "dub", hi_name],
+            cwd=str(ROOT),
+            env=child_env,
+            check=True,
+        )
         hi_tm = json.loads((hi_dir / "timings.json").read_text(encoding="utf8"))
         if float(hi_tm.get("duration", 0.0)) < 90.0:
             raise RuntimeError(f"HI voice duration {hi_tm.get('duration')}s < 90.0s; aborting before render.")

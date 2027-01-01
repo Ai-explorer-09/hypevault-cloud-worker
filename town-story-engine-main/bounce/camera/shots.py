@@ -421,8 +421,24 @@ def frame(S, subject, t, size="medium", height="chest", az=0.0, fov=None, side=0
 
 # ====================================================================================== shots
 
+VALID_MOVES = ("push", "pull", "orbit", "hold")
+
+
+def normalize_move(move, follow=False):
+    """Validate and normalize camera `move`, mapping explicit `move='follow'` -> ('push', True)."""
+    if not isinstance(move, str):
+        raise ValueError(f"Unsupported camera move {move!r}; expected one of 'push', 'pull', 'orbit', 'hold', or 'follow'.")
+    mv = move.strip().lower()
+    if mv == "follow":
+        return "push", (follow if follow else True)
+    if mv not in VALID_MOVES:
+        raise ValueError(f"Unsupported camera move {move!r}; expected one of 'push', 'pull', 'orbit', 'hold', or 'follow'.")
+    return mv, follow
+
+
 def _install_move(cam, t0, move, amount, drift, roll, orbit, orbit_drift, pan, tilt, dolly, decay):
     """Opening ease-out (velocity x decay per fr, already full speed on frame 1) then constant drift."""
+    move, _ = normalize_move(move)
     sgn = {"push": 1, "pull": -1, "orbit": -1, "hold": 0}[move]
     amount = P["amount"][move] if amount is None else amount
     drift = P["drift"][move] if drift is None else drift
@@ -458,13 +474,15 @@ def _install_move(cam, t0, move, amount, drift, roll, orbit, orbit_drift, pan, t
 
 def _cut(S, t, v, subjects, kind, move="push", amount=None, drift=None, roll=0.0, orbit=None, orbit_drift=None,
          pan=0.0, tilt=0.0, dolly=None, decay=None, follow=None, lead=None, start=None, fg=None):
+    move, follow = normalize_move(move, follow)
     cam = S.cut(t, **v)
     _install_move(cam, t if start is None else start, move, amount, drift, roll, orbit, orbit_drift, pan, tilt,
                   dolly, decay)
     subs = subjects if isinstance(subjects, (list, tuple)) else [subjects]
     if follow:
-        actor = next(s for s in subs if _is_actor(s))
-        _follow(S, cam, actor, t, alpha=P["follow_alpha"] if follow is True else float(follow), lead=lead)
+        actor = next((s for s in subs if _is_actor(s)), None)
+        if actor is not None:
+            _follow(S, cam, actor, t, alpha=P["follow_alpha"] if follow is True else float(follow), lead=lead)
     cam.info = dict(t=t, kind=kind, subjects=[s for s in subs if _is_actor(s)], frame=v, fg=fg)
     _check_clear(S, cam, t)
     return cam
@@ -477,7 +495,7 @@ def shot(S, t, subject, size="medium", height="chest", az=0.0, move="push", amou
     """Hard cut at t to a camera on `subject` (actor, box prop or a list = two-shot / group) that opens at FULL
     speed and eases out exponentially (velocity x0.85/fr: 85 % of the move done by fr 12), then drifts at a
     constant rate forever. The framing given (see `frame`) is where the ease-out SETTLES.
-    move: push | pull | orbit | hold. amount: ease-out image scale change, fraction (0.6 = +60 %; pull 0.15 =
+    move: push | pull | orbit | hold | follow (follow maps to push + follow=True). amount: ease-out image scale change, fraction (0.6 = +60 %; pull 0.15 =
     -15 %); drift: %/fr after (push 0.35, pull 0.30, orbit 0.22 out). roll: deg/fr creep. orbit: deg of az in
     the ease-out (orbit move 20); orbit_drift: deg/fr. pan/tilt: deg riding the ease-out (ref ratio ~0: keep 0).
     follow: True = damped follow of the first actor (0.15/fr, z 0.35, lead room `lead` 0.12 of frame width).
